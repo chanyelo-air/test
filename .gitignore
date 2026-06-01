@@ -28,15 +28,5 @@ backend/data/*.db-*
 .vscode/
 *.swp
 
-# 开源导出产物（可重新生成）
-dist/opsplatform-oss/
-
-# License 私钥（仅授权方保管）
-commercial/license_keys/private.pem
-commercial/license_keys/*.pem
-
-# 客户 License 文件（勿提交）
-backend/data/license.key
-
 # OS
 Thumbs.db

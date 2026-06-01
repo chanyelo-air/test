@@ -56,6 +56,8 @@ DEFAULTS: dict[str, Any] = {
     "pipeline_approval_code_ttl_seconds": 1800,
     "pipeline_approval_webhook_timeout_seconds": 10,
     "platform_env_definitions": "",
+    "cloud_sync_auto_enabled": True,
+    "cloud_sync_auto_interval_minutes": 60,
 }
 
 BRANDING_LOGO_API_PATH = "/api/v1/system/branding/logo"
@@ -117,6 +119,17 @@ SETTING_GROUPS: list[dict[str, Any]] = [
              "hint": "超过保留天数的 WebSSH 会话录像自动删除；保存配置或后端启动时立即清理"},
             {"key": "terminal_watermark_enabled", "label": "Web 终端水印", "type": "bool",
              "hint": "开启后 WebSSH 终端区域显示用户名与平台名称水印，用于防截屏泄露"},
+        ],
+    },
+    {
+        "key": "cmdb",
+        "title": "CMDB 云同步",
+        "fields": [
+            {"key": "cloud_sync_auto_enabled", "label": "启用自动同步", "type": "bool",
+             "hint": "开启后，按下方间隔对「自动」类型且已启用的同步规则执行拉取"},
+            {"key": "cloud_sync_auto_interval_minutes", "label": "自动同步间隔（分钟）", "type": "int",
+             "placeholder": "60",
+             "hint": "最小 5 分钟，最大 1440 分钟；同步规则在下方表格中管理"},
         ],
     },
     {
@@ -212,7 +225,10 @@ def _coerce_value(key: str, raw: Any, field_type: str = "str") -> Any:
             return raw
         return str(raw).strip().lower() in ("1", "true", "yes", "on")
     if field_type == "int":
-        return int(raw)
+        val = int(raw)
+        if key == "cloud_sync_auto_interval_minutes":
+            return max(5, min(val, 1440))
+        return val
     return str(raw).strip() if isinstance(raw, str) else raw
 
 
@@ -412,9 +428,9 @@ def update_settings(db: Session, values: dict[str, Any]) -> dict[str, Any]:
         if prune_all_pipeline_runs(db):
             db.commit()
     if "audit_log_retention_days" in values or "session_recording_retention_days" in values:
-        from app.services.commercial_facade import prune_retention
+        from app.services.retention import prune_all_retention
 
-        if prune_retention(db):
+        if any(prune_all_retention(db).values()):
             db.commit()
     return get_settings_view(db)
 

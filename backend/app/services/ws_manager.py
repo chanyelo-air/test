@@ -9,7 +9,6 @@ class PipelineWSManager:
         self._lock = asyncio.Lock()
 
     async def connect(self, run_id: int, websocket) -> None:
-        await websocket.accept()
         async with self._lock:
             self._connections[run_id].add(websocket)
 

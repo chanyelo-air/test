@@ -1,7 +1,6 @@
 from sqlalchemy.orm import Session
 
-from app.core.plugins import action_matches as _action_matches
-from app.core.plugins import load_user_grants
+from app.services.asset_grants import action_matches as _action_matches, load_grants_for_user
 from app.models import (
     App,
     CmdbNode,
@@ -14,11 +13,6 @@ from app.services.auth_service import get_user_permissions
 
 
 class AuthEngine:
-    def _asset_grants_enabled(self) -> bool:
-        from app.core.edition import is_feature_enabled
-
-        return is_feature_enabled("asset_grants")
-
     def _is_project_member(self, db: Session, user, project_id: int) -> bool:
         return (
             db.query(ProjectMember)
@@ -42,9 +36,7 @@ class AuthEngine:
         return grantees
 
     def _load_grants(self, db: Session, user):
-        if not self._asset_grants_enabled():
-            return []
-        return load_user_grants(db, user)
+        return load_grants_for_user(db, user)
 
     def _grant_actions(self, grants, target_type: GrantTargetType, target_id: int) -> set[str]:
         actions: set[str] = set()
@@ -141,8 +133,8 @@ class AuthEngine:
         host = db.query(Host).filter(Host.id == host_id).first()
         if not host:
             return False
-        if not self._asset_grants_enabled():
-            return self._is_project_member(db, user, host.project_id)
+        if self._is_project_member(db, user, host.project_id):
+            return True
         grants = self._load_grants(db, user)
         host_actions = self._grant_actions(grants, GrantTargetType.HOST, host_id)
         if _action_matches(host_actions, action):
@@ -163,8 +155,6 @@ class AuthEngine:
             return True
         if self._is_project_member(db, user, project_id):
             return True
-        if not self._asset_grants_enabled():
-            return False
         grants = self._load_grants(db, user)
         project_actions = self._project_grant_actions(grants, project_id)
         return bool(project_actions) and _action_matches(project_actions, "access")
@@ -233,8 +223,6 @@ class AuthEngine:
             return False
         if self._is_project_member(db, user, app.project_id):
             return True
-        if not self._asset_grants_enabled():
-            return False
         grants = self._load_grants(db, user)
         if self._has_resource_grant(grants, GrantTargetType.APP, app_id):
             return True
@@ -249,8 +237,6 @@ class AuthEngine:
             return False
         if self._is_project_member(db, user, job.project_id):
             return True
-        if not self._asset_grants_enabled():
-            return False
         grants = self._load_grants(db, user)
         if self._has_resource_grant(grants, GrantTargetType.JOB, job_id):
             return True

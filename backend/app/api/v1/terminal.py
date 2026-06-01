@@ -8,7 +8,7 @@ from app.middleware.permissions import require_permission
 from app.models import Host, Role, User
 from app.schemas import HostOut
 from app.services.auth_engine import auth_engine
-from app.services.commercial_facade import list_dangerous_patterns
+from app.services.terminal_guard import list_dangerous_patterns
 from app.services.terminal_session import SpugSSHSession, get_connectable_hosts
 
 router = APIRouter(prefix="/terminal", tags=["WebTerminal"])

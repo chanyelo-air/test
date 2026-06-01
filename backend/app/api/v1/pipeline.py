@@ -29,16 +29,17 @@ from app.services.build_runner_service import LANGUAGE_VERSIONS, detect_platform
 from app.services.git_service import list_remote_refs, resolve_git_auth
 from app.services.harbor_service import harbor_service
 from app.services.registry_service import RegistryServiceError, registry_service
-from app.services.commercial_facade import (
+from app.services.pipeline_approval import (
     PipelineApprovalError,
-    assign_verification_code,
     app_requires_approval,
+    assign_verification_code,
     ensure_approval_ready,
     send_approval_webhook,
     verify_run_approval_code,
 )
+from app.services.pipeline_run_control import stop_run_build
 from app.services.pipeline_service import pipeline_service, prune_all_pipeline_runs, prune_pipeline_runs
-from app.services.redis_lock import celery_available, celery_worker_ready, is_pipeline_locked, pipeline_lock
+from app.services.redis_lock import celery_available, celery_worker_ready, is_pipeline_locked, pipeline_lock, release_pipeline_lock
 from app.services.ws_manager import pipeline_ws_manager
 
 router = APIRouter(prefix="/pipeline", tags=["发布流水线"])
@@ -239,11 +240,40 @@ def _begin_pipeline_run(run_id: int, prefer_celery: bool) -> None:
 
 
 def recover_stale_pipeline_runs() -> None:
-    """启动时补跑卡在 queued/pending 的任务（Worker 未消费或投递失败）。"""
+    """启动时补跑卡在 queued/pending 的任务，并将超时仍在 running 的标记失败。"""
 
     def _work() -> None:
         db = SessionLocal()
         try:
+            from datetime import timedelta
+
+            ttl = 1800
+            try:
+                from app.services.redis_lock import _lock_ttl
+
+                ttl = _lock_ttl()
+            except Exception:
+                pass
+            cutoff = datetime.now(timezone.utc) - timedelta(seconds=max(ttl, 300))
+            stale_running = (
+                db.query(PipelineRun)
+                .filter(
+                    PipelineRun.status == "running",
+                    PipelineRun.created_at < cutoff,
+                )
+                .all()
+            )
+            for run in stale_running:
+                run.status = "failed"
+                run.finished_at = datetime.now(timezone.utc)
+                run.logs = (
+                    (run.logs or "")
+                    + "\n发布超时：任务执行时间过长，已自动标记失败。若进程仍占用资源，请 restart celery 或 docker kill 编译容器。"
+                ).strip()
+                release_pipeline_lock(run.project_id, run.app_id)
+            if stale_running:
+                db.commit()
+
             runs = (
                 db.query(PipelineRun)
                 .filter(
@@ -269,6 +299,29 @@ def recover_stale_pipeline_runs() -> None:
 
 def recover_queued_runs() -> None:
     recover_stale_pipeline_runs()
+
+
+def _utc_dt(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _elapsed_seconds(run: PipelineRun) -> int:
+    start = _utc_dt(run.created_at)
+    if not start:
+        return 0
+    end = _utc_dt(run.finished_at) or datetime.now(timezone.utc)
+    return max(0, int((end - start).total_seconds()))
+
+
+def _iso_utc(dt: datetime | None) -> str | None:
+    u = _utc_dt(dt)
+    if u is None:
+        return None
+    return u.isoformat().replace("+00:00", "Z")
 
 
 def _next_build_number(db: Session, app_env_id: int) -> int:
@@ -300,16 +353,17 @@ def _run_out(db: Session, run: PipelineRun, *, include_logs: bool = False) -> Pi
         "artifact_type": getattr(run, "artifact_type", None),
         "status": run.status,
         "current_step": run.current_step,
-        "created_at": run.created_at,
-        "finished_at": run.finished_at,
+        "created_at": _utc_dt(run.created_at),
+        "finished_at": _utc_dt(run.finished_at),
         "app_name": app.name if app else None,
         "env_name": env.env_name if env else None,
         "image_repo": env.image_repo if env else None,
         "git_repo_url": env.git_repo_url if env else None,
         "triggered_by_username": user.username if user else None,
         "approved_by_username": approver.username if approver else None,
-        "approved_at": run.approved_at,
+        "approved_at": _utc_dt(run.approved_at),
         "approval_comment": run.approval_comment,
+        "elapsed_seconds": _elapsed_seconds(run),
     }
     if include_logs:
         return PipelineRunDetailOut(**base, logs=run.logs)
@@ -734,6 +788,36 @@ def rollback_pipeline(
     return _run_detail(db, run)
 
 
+@router.post("/runs/{run_id}/cancel", response_model=PipelineRunDetailOut)
+def cancel_pipeline(
+    run_id: int,
+    project_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("pipeline:deploy")),
+):
+    if not auth_engine.can_access_project(db, user, project_id, "access"):
+        raise HTTPException(status_code=403, detail="无权访问该项目")
+    run = db.query(PipelineRun).filter(PipelineRun.id == run_id, PipelineRun.project_id == project_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="发布记录不存在")
+    _require_run_deploy(db, user, run)
+    if run.status not in ("pending", "queued", "running", "pending_approval"):
+        raise HTTPException(status_code=409, detail="当前状态不可取消")
+
+    release_pipeline_lock(project_id, run.app_id)
+    stop_notes = stop_run_build(run_id)
+    run.status = "failed"
+    run.finished_at = datetime.now(timezone.utc)
+    cancel_log = f"\n已取消 · 操作人 {user.username}"
+    if stop_notes:
+        cancel_log += "\n" + "\n".join(stop_notes)
+    run.logs = ((run.logs or "") + cancel_log).strip()
+    db.commit()
+    _prune_after_run(db, run_id)
+    db.refresh(run)
+    return _run_detail(db, run)
+
+
 @router.websocket("/ws/{run_id}")
 async def pipeline_websocket(
     websocket: WebSocket,
@@ -802,7 +886,8 @@ async def pipeline_websocket(
                     "status": run.status,
                     "current_step": run.current_step,
                     "logs": run.logs or "",
-                    "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+                    "finished_at": _iso_utc(run.finished_at),
+                    "elapsed_seconds": _elapsed_seconds(run),
                 }
                 step = run.current_step or ""
                 if (

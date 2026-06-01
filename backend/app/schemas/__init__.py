@@ -325,6 +325,7 @@ class AppEnvCreate(BaseModel):
     build_language: str | None = None
     build_language_version: str | None = None
     auto_install_runtime: bool = True
+    build_container_image: str | None = None
     build_script: str | None = None
     publish_target: str = "remote"
     publish_mode: str = "auto"
@@ -359,6 +360,7 @@ class AppEnvOut(BaseModel):
     build_language: str | None = None
     build_language_version: str | None = None
     auto_install_runtime: bool = True
+    build_container_image: str | None = None
     build_script: str | None = None
     publish_target: str = "remote"
     publish_mode: str = "auto"
@@ -387,6 +389,7 @@ class AppEnvUpdate(BaseModel):
     build_language: str | None = None
     build_language_version: str | None = None
     auto_install_runtime: bool | None = None
+    build_container_image: str | None = None
     build_script: str | None = None
     publish_target: str | None = None
     publish_mode: str | None = None
@@ -554,6 +557,7 @@ class PipelineRunOut(BaseModel):
     approved_by_username: str | None = None
     approved_at: datetime | None = None
     approval_comment: str | None = None
+    elapsed_seconds: int = 0
 
 
 class PipelineRunDetailOut(PipelineRunOut):
@@ -788,6 +792,47 @@ class CloudSyncRequest(BaseModel):
     credential_id: int
     region: str
     node_id: int
+
+
+class CloudSyncRuleCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    provider: str = Field(pattern=r"^(aliyun|tencent)$")
+    credential_id: int
+    region: str = Field(min_length=1, max_length=64)
+    node_id: int
+    sync_mode: str = Field(default="manual", pattern=r"^(manual|auto)$")
+    is_enabled: bool = True
+
+
+class CloudSyncRuleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    provider: str | None = Field(default=None, pattern=r"^(aliyun|tencent)$")
+    credential_id: int | None = None
+    region: str | None = Field(default=None, min_length=1, max_length=64)
+    node_id: int | None = None
+    sync_mode: str | None = Field(default=None, pattern=r"^(manual|auto)$")
+    is_enabled: bool | None = None
+
+
+class CloudSyncRuleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    project_id: int
+    name: str
+    provider: str
+    credential_id: int
+    credential_name: str | None = None
+    region: str
+    node_id: int
+    node_name: str | None = None
+    sync_mode: str
+    is_enabled: bool
+    last_sync_at: datetime | None = None
+    last_sync_status: str | None = None
+    last_sync_message: str | None = None
+    created_at: datetime
+    updated_at: datetime
 
 
 class CmdbSyncResult(BaseModel):

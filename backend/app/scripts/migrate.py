@@ -31,6 +31,7 @@ def run_light_migrations() -> None:
             ("build_language_version", "VARCHAR(32)"),
             ("auto_install_runtime", "BOOLEAN DEFAULT 1"),
             ("build_script", "TEXT"),
+            ("build_container_image", "VARCHAR(256)"),
             ("publish_target", "VARCHAR(16) DEFAULT 'remote'"),
             ("publish_mode", "VARCHAR(16) DEFAULT 'auto'"),
             ("binary_artifact_path", "TEXT"),
@@ -194,6 +195,31 @@ def run_light_migrations() -> None:
             if col_name not in columns:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE asset_grants ADD COLUMN {col_name} {col_type}"))
+
+    if not inspector.has_table("cloud_sync_rules"):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS cloud_sync_rules (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                        name VARCHAR(128) NOT NULL,
+                        provider VARCHAR(32) NOT NULL,
+                        credential_id INTEGER NOT NULL REFERENCES credentials(id) ON DELETE CASCADE,
+                        region VARCHAR(64) NOT NULL,
+                        node_id INTEGER NOT NULL REFERENCES cmdb_nodes(id) ON DELETE CASCADE,
+                        sync_mode VARCHAR(16) NOT NULL DEFAULT 'manual',
+                        is_enabled BOOLEAN DEFAULT 1,
+                        last_sync_at DATETIME,
+                        last_sync_status VARCHAR(32),
+                        last_sync_message VARCHAR(512),
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
 
     if inspector.has_table("system_settings"):
         from app.core.database import SessionLocal

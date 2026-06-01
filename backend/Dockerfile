@@ -1,24 +1,28 @@
 # syntax=docker/dockerfile:1
+# 国内加速：
+#   docker build --build-arg USE_CN_MIRROR=1 \
+#     --build-arg PIP_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple \
+#     -t opsplatform-backend:latest ./backend
+# Git 编译镜像（Drone 模式）需 docker CLI + 挂载 /var/run/docker.sock
 
-FROM python:3.12-slim AS builder
+ARG USE_CN_MIRROR=0
+ARG PIP_INDEX=https://pypi.org/simple
+ARG DOCKER_VERSION=27.5.1
 
+FROM python:3.12-slim-bookworm AS builder
+
+ARG PIP_INDEX
 WORKDIR /build
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gcc libpq-dev \
-    && rm -rf /var/lib/apt/lists/*
-
-COPY backend/requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
-
-ARG INSTALL_COMMERCIAL=0
-COPY commercial/opsplatform-commercial /commercial/opsplatform-commercial
-RUN if [ "$INSTALL_COMMERCIAL" = "1" ] && [ -f /commercial/opsplatform-commercial/pyproject.toml ]; then \
-      pip install --no-cache-dir --prefix=/install /commercial/opsplatform-commercial; \
-    fi
+COPY requirements.txt .
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --prefix=/install -i "${PIP_INDEX}" -r requirements.txt
 
 
-FROM python:3.12-slim AS runtime
+FROM python:3.12-slim-bookworm AS runtime
+
+ARG USE_CN_MIRROR
+ARG DOCKER_VERSION
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -30,31 +34,43 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
+RUN if [ "${USE_CN_MIRROR}" = "1" ]; then \
+      rm -f /etc/apt/sources.list.d/debian.sources; \
+      printf '%s\n' \
+        'deb http://mirrors.aliyun.com/debian bookworm main' \
+        'deb http://mirrors.aliyun.com/debian-security bookworm-security main' \
+        > /etc/apt/sources.list; \
+    fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
         libpq5 \
         git \
         openssh-client \
         curl \
         ca-certificates \
-        docker.io \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 1000 app \
-    && useradd --uid 1000 --gid app --create-home --shell /bin/bash app
+        gosu; \
+    DOCKER_URL="https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_VERSION}.tgz"; \
+    if [ "${USE_CN_MIRROR}" = "1" ]; then \
+      DOCKER_URL="https://mirrors.aliyun.com/docker-ce/linux/static/stable/x86_64/docker-${DOCKER_VERSION}.tgz"; \
+    fi; \
+    curl -fsSL "${DOCKER_URL}" | tar xz -C /usr/local/bin --strip-components=1 docker/docker; \
+    docker --version; \
+    if ! getent group app >/dev/null; then groupadd --gid 1000 app; fi; \
+    if ! getent passwd app >/dev/null; then useradd --uid 1000 --gid app --create-home --shell /bin/bash app; fi; \
+    rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /install /usr/local
-COPY --chown=app:app backend/ .
+COPY --chown=app:app . .
 
-RUN chmod +x /app/docker-entrypoint.sh \
-    && mkdir -p /app/data/builds /app/data/branding \
+RUN sed -i 's/\r$//' /app/docker-entrypoint.sh \
+    && chmod +x /app/docker-entrypoint.sh \
+    && mkdir -p /app/data/builds /app/data/branding /app/data/uploads/branding \
     && chown -R app:app /app/data
-
-USER app
 
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=45s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${UVICORN_PORT}/health" || exit 1
 
-ENTRYPOINT ["/app/docker-entrypoint.sh"]
+ENTRYPOINT ["sh", "/app/docker-entrypoint.sh"]
 CMD ["sh", "-c", "exec uvicorn app.main:app --host ${UVICORN_HOST} --port ${UVICORN_PORT} --workers ${UVICORN_WORKERS} --proxy-headers --forwarded-allow-ips='*'"]

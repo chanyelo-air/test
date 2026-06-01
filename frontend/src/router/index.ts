@@ -103,6 +103,25 @@ const REDIRECT_ONLY_PATHS = new Set([
   '/ops/terminal',
 ])
 
+const CHUNK_RELOAD_KEY = 'ops:chunk-reload'
+
+const isChunkLoadError = (message: string) =>
+  /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk [\d]+ failed/i.test(
+    message,
+  )
+
+router.onError((error, to) => {
+  if (!isChunkLoadError(error.message)) return
+  const target = to.fullPath
+  if (sessionStorage.getItem(CHUNK_RELOAD_KEY) === target) {
+    sessionStorage.removeItem(CHUNK_RELOAD_KEY)
+    console.error('[router] chunk load failed after reload:', error)
+    return
+  }
+  sessionStorage.setItem(CHUNK_RELOAD_KEY, target)
+  window.location.assign(target)
+})
+
 router.beforeEach(async (to, from) => {
   const auth = useAuthStore()
   if (to.meta.public) return true

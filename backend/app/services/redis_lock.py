@@ -138,3 +138,11 @@ def is_pipeline_locked(project_id: int, app_id: int) -> bool:
     with _local_guard:
         lock = _local_locks.get(key)
         return lock is not None and lock.locked()
+
+
+def release_pipeline_lock(project_id: int, app_id: int) -> None:
+    """释放发布锁（取消任务或运维清理时使用）。"""
+    key = f"lock:pipeline:project_{project_id}:app_{app_id}"
+    redis = _get_redis()
+    if redis:
+        redis.delete(key)

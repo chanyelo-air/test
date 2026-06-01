@@ -1,5 +1,0 @@
-cryptography>=44.0.0
-fastapi>=0.115.0
-sqlalchemy>=2.0.0
-ldap3>=2.9.0
-httpx>=0.28.0

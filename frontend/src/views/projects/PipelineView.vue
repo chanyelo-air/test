@@ -6,7 +6,9 @@ import { ArrowRight, Promotion } from '@element-plus/icons-vue'
 import { pipelineApi, pipelineWsUrl, projectApi, type AppWithEnvs, type PipelineRun } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useEnvDefinitionsStore } from '@/stores/envDefinitions'
+import { calcRunDurationSec, formatDurationSeconds, formatLocalDateTime } from '@/utils/datetime'
 import { useProjectStore } from '@/stores/project'
+
 const router = useRouter()
 const auth = useAuthStore()
 const projectStore = useProjectStore()
@@ -25,9 +27,13 @@ const gitRefs = ref<Array<{ name: string; ref_type: 'tag' | 'branch' }>>([])
 const tagsLoading = ref(false)
 const tagsLoaded = ref(false)
 const rollbacking = ref(false)
+const canceling = ref(false)
 const approving = ref(false)
 const selectedEnvName = ref<string | null>(null)
 const selectedEnvId = ref<number | null>(null)
+const durationNow = ref(Date.now())
+const durationAnchors = ref(new Map<number, { baseSec: number; atMs: number }>())
+let durationTimer: ReturnType<typeof setInterval> | null = null
 
 const canApprove = computed(() => auth.hasPermission('pipeline:approve'))
 
@@ -338,6 +344,10 @@ function canRollback(run: PipelineRun) {
   return run.status === 'success' || run.status === 'failed'
 }
 
+function canCancel(run: PipelineRun) {
+  return ['pending', 'queued', 'running', 'pending_approval'].includes(run.status)
+}
+
 function canApproveRun(run: PipelineRun) {
   return canApprove.value && run.status === 'pending_approval'
 }
@@ -347,18 +357,41 @@ function isRunFinished(status: string) {
 }
 
 function formatTime(value?: string) {
-  if (!value) return '-'
-  return value.replace('T', ' ').slice(0, 19)
+  return formatLocalDateTime(value)
+}
+
+function syncDurationAnchors(items: PipelineRun[]) {
+  const now = Date.now()
+  const next = new Map(durationAnchors.value)
+  for (const run of items) {
+    if (typeof run.elapsed_seconds === 'number' && !isRunFinished(run.status)) {
+      next.set(run.id, { baseSec: run.elapsed_seconds, atMs: now })
+    } else {
+      next.delete(run.id)
+    }
+  }
+  durationAnchors.value = next
 }
 
 function formatDuration(run: PipelineRun) {
-  if (!run.created_at) return '-'
-  const start = new Date(run.created_at).getTime()
-  const end = run.finished_at ? new Date(run.finished_at).getTime() : Date.now()
-  const sec = Math.max(0, Math.floor((end - start) / 1000))
-  if (sec < 60) return `${sec} 秒`
-  const min = Math.floor(sec / 60)
-  return `${min} 分 ${sec % 60} 秒`
+  const anchor = durationAnchors.value.get(run.id)
+  const sec = calcRunDurationSec(run, durationNow.value, anchor)
+  if (sec === null) return '-'
+  return formatDurationSeconds(sec)
+}
+
+function syncDurationTicker() {
+  if (durationTimer) {
+    clearInterval(durationTimer)
+    durationTimer = null
+  }
+  const hasRunningInList = runs.value.some((r) => !isRunFinished(r.status))
+  const hasRunningInDrawer =
+    logDrawerVisible.value && activeRun.value && !isRunFinished(activeRun.value.status)
+  if (!hasRunningInList && !hasRunningInDrawer) return
+  durationTimer = setInterval(() => {
+    durationNow.value = Date.now()
+  }, 1000)
 }
 
 function statusTag(status: string) {
@@ -388,6 +421,8 @@ async function load() {
     const pid = projectStore.currentProjectId
     const [runsRes, appsRes] = await Promise.all([pipelineApi.runs(pid), projectApi.appsWithEnvs(pid)])
     runs.value = runsRes.data
+    syncDurationAnchors(runsRes.data)
+    syncDurationTicker()
     apps.value = appsRes.data
     if (!envRunGroups.value.length) {
       selectedEnvName.value = null
@@ -555,6 +590,7 @@ function startPolling(runId: number) {
       const detail = await fetchRunDetail(runId)
       if (!detail) return
       activeRun.value = detail
+      syncDurationAnchors([detail])
       liveLogs.value = detail.logs || ''
       await scrollLogsToBottom()
       if (isRunFinished(detail.status)) {
@@ -583,6 +619,9 @@ function connectWs(run: PipelineRun) {
   if (!projectStore.currentProjectId) return
 
   const runId = run.id
+  // 先 HTTP 轮询，避免 WebSocket 鉴权/连接失败时日志停在空白
+  startPolling(runId)
+
   const url = pipelineWsUrl(projectStore.currentProjectId, runId)
   ws = new WebSocket(url)
 
@@ -592,11 +631,6 @@ function connectWs(run: PipelineRun) {
     startPolling(runId)
   }
 
-  wsConnectTimer = setTimeout(() => {
-    wsConnectTimer = null
-    if (ws?.readyState !== WebSocket.OPEN) fallbackToPolling()
-  }, 3000)
-
   ws.onopen = () => {
     clearWsConnectTimer()
     stopPolling()
@@ -605,7 +639,9 @@ function connectWs(run: PipelineRun) {
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data)
     if (msg.event === 'update') {
-      activeRun.value = { ...activeRun.value, ...msg.data } as PipelineRun
+      const merged = { ...activeRun.value, ...msg.data } as PipelineRun
+      activeRun.value = merged
+      syncDurationAnchors([merged])
       liveLogs.value = msg.data.logs || ''
       await scrollLogsToBottom()
       if (isRunFinished(msg.data.status)) {
@@ -752,6 +788,34 @@ async function rejectRun(run: PipelineRun) {
   }
 }
 
+async function cancelRun(run: PipelineRun) {
+  if (!projectStore.currentProjectId) return
+  try {
+    await ElMessageBox.confirm(
+      '确认取消该发布任务？取消后可重新发布。若 npm/docker 仍在后台运行，可能需在服务器执行 docker kill 或 restart celery。',
+      '取消任务',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  canceling.value = true
+  try {
+    const { data } = await pipelineApi.cancel(projectStore.currentProjectId, run.id)
+    activeRun.value = data
+    liveLogs.value = data.logs || liveLogs.value
+    logDrawerVisible.value = true
+    closeWs()
+    stopPolling()
+    ElMessage.success('任务已取消')
+    void load()
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '取消失败')
+  } finally {
+    canceling.value = false
+  }
+}
+
 async function rollbackRun(run: PipelineRun) {
   if (!projectStore.currentProjectId) return
   try {
@@ -781,24 +845,51 @@ async function rollbackRun(run: PipelineRun) {
 
 async function viewRun(run: PipelineRun) {
   logDrawerVisible.value = true
-  liveLogs.value = '加载中...'
+  activeRun.value = run
+  syncDurationAnchors([run])
+  liveLogs.value = run.logs || liveLogs.value || ''
+
+  const streaming =
+    run.status === 'running' ||
+    run.status === 'queued' ||
+    run.status === 'pending' ||
+    run.status === 'pending_approval'
+  if (streaming) {
+    connectWs(run)
+  } else {
+    closeWs()
+    stopPolling()
+  }
+
+  if (!projectStore.currentProjectId) {
+    if (!liveLogs.value) liveLogs.value = '暂无日志'
+    return
+  }
+
   try {
     const detail = await fetchRunDetail(run.id)
-    if (detail) {
-      activeRun.value = detail
-      liveLogs.value = detail.logs || '暂无日志'
-      await scrollLogsToBottom()
-      if (detail.status === 'running' || detail.status === 'queued' || detail.status === 'pending' || detail.status === 'pending_approval') {
-        connectWs(detail)
-      } else {
-        closeWs()
-        stopPolling()
-      }
+    if (!detail) {
+      if (!liveLogs.value) liveLogs.value = '暂无日志'
+      return
+    }
+    activeRun.value = detail
+    syncDurationAnchors([detail])
+    liveLogs.value = detail.logs || liveLogs.value || '暂无日志'
+    await scrollLogsToBottom()
+    if (
+      detail.status === 'running' ||
+      detail.status === 'queued' ||
+      detail.status === 'pending' ||
+      detail.status === 'pending_approval'
+    ) {
+      connectWs(detail)
+    } else {
+      closeWs()
+      stopPolling()
     }
   } catch (e: any) {
-    ElMessage.error(e.response?.data?.detail || '加载发布详情失败')
-    activeRun.value = run
-    liveLogs.value = run.logs || '暂无日志'
+    ElMessage.error(e.response?.data?.detail || e.message || '加载发布详情失败')
+    if (!liveLogs.value) liveLogs.value = '加载失败，请稍后重试'
   }
 }
 
@@ -810,11 +901,17 @@ onMounted(() => {
   void envDefinitions.load()
   load()
 })
+watch(logDrawerVisible, () => syncDurationTicker())
+watch(
+  () => activeRun.value?.status,
+  () => syncDurationTicker(),
+)
 watch(() => projectStore.currentProjectId, load)
 onUnmounted(() => {
   closeWs()
   stopPolling()
   clearWsConnectTimer()
+  if (durationTimer) clearInterval(durationTimer)
 })
 </script>
 
@@ -940,9 +1037,18 @@ onUnmounted(() => {
       <el-table-column label="开始时间" width="168">
         <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="220" fixed="right">
+      <el-table-column label="操作" width="260" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="viewRun(row)">详情</el-button>
+          <el-button
+            v-if="canCancel(row)"
+            link
+            type="danger"
+            :loading="canceling && activeRun?.id === row.id"
+            @click="cancelRun(row)"
+          >
+            取消
+          </el-button>
           <el-button
             v-if="canApproveRun(row)"
             link
@@ -1154,6 +1260,9 @@ onUnmounted(() => {
           <el-button type="success" :loading="approving" @click="approveRun(activeRun)">输入验证码发布</el-button>
           <el-button plain :loading="approving" @click="resendApprovalCode(activeRun)">重发验证码</el-button>
           <el-button type="danger" plain :loading="approving" @click="rejectRun(activeRun)">驳回</el-button>
+        </div>
+        <div v-else-if="canCancel(activeRun)" class="run-summary-actions">
+          <el-button type="danger" plain :loading="canceling" @click="cancelRun(activeRun)">取消任务</el-button>
         </div>
         <div v-else-if="canRollback(activeRun)" class="run-summary-actions">
           <el-button type="warning" plain :loading="rollbacking" @click="rollbackRun(activeRun)">

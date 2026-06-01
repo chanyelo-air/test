@@ -47,6 +47,7 @@ export interface AppEnv {
   build_language_version?: string | null
   auto_install_runtime?: boolean
   build_script?: string | null
+  build_container_image?: string | null
   publish_target?: 'local' | 'remote'
   publish_mode?: 'auto' | 'binary' | 'docker'
   binary_artifact_path?: string | null
@@ -98,6 +99,7 @@ export interface PipelineRun {
   approved_by_username?: string | null
   approved_at?: string | null
   approval_comment?: string | null
+  elapsed_seconds?: number
 }
 
 export const authApi = {
@@ -186,6 +188,13 @@ export const cmdbApi = {
     api.post<CmdbSyncResult>('/cmdb/sync/aliyun', data),
   syncTencent: (data: { credential_id: number; region: string; node_id: number }) =>
     api.post<CmdbSyncResult>('/cmdb/sync/tencent', data),
+  cloudSyncRules: () => api.get<CloudSyncRule[]>('/cmdb/cloud-sync-rules'),
+  createCloudSyncRule: (data: CloudSyncRulePayload) =>
+    api.post<CloudSyncRule>('/cmdb/cloud-sync-rules', data),
+  updateCloudSyncRule: (id: number, data: Partial<CloudSyncRulePayload>) =>
+    api.put<CloudSyncRule>(`/cmdb/cloud-sync-rules/${id}`, data),
+  deleteCloudSyncRule: (id: number) => api.delete<{ message: string }>(`/cmdb/cloud-sync-rules/${id}`),
+  runCloudSyncRule: (id: number) => api.post<CmdbSyncResult>(`/cmdb/cloud-sync-rules/${id}/run`),
   importHosts: (nodeId: number, file: File) => {
     const form = new FormData()
     form.append('file', file)
@@ -212,6 +221,35 @@ export interface CmdbSyncResult {
   updated: number
   total_fetched: number
   errors: string[]
+}
+
+export interface CloudSyncRule {
+  id: number
+  project_id: number
+  name: string
+  provider: 'aliyun' | 'tencent'
+  credential_id: number
+  credential_name?: string
+  region: string
+  node_id: number
+  node_name?: string
+  sync_mode: 'manual' | 'auto'
+  is_enabled: boolean
+  last_sync_at?: string
+  last_sync_status?: string
+  last_sync_message?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface CloudSyncRulePayload {
+  name: string
+  provider: 'aliyun' | 'tencent'
+  credential_id: number
+  region: string
+  node_id: number
+  sync_mode: 'manual' | 'auto'
+  is_enabled?: boolean
 }
 
 export interface CmdbImportResult {
@@ -403,7 +441,10 @@ export const securityApi = {
 export const pipelineApi = {
   runs: (projectId: number) => api.get<PipelineRun[]>('/pipeline/runs', { params: { project_id: projectId } }),
   getRun: (projectId: number, runId: number) =>
-    api.get<PipelineRun>(`/pipeline/runs/${runId}`, { params: { project_id: projectId } }),
+    api.get<PipelineRun>(`/pipeline/runs/${runId}`, {
+      params: { project_id: projectId },
+      timeout: 60000,
+    }),
   harborTags: (imageRepo: string, registryId?: number) =>
     api.get<{ tags: string[]; harbor_enabled: boolean; registry_id?: number | null }>(
       '/pipeline/harbor/tags',
@@ -428,6 +469,8 @@ export const pipelineApi = {
     api.post<PipelineRun>('/pipeline/trigger', data, { params: { project_id: projectId }, timeout: 30000 }),
   rollback: (projectId: number, runId: number) =>
     api.post<PipelineRun>(`/pipeline/runs/${runId}/rollback`, null, { params: { project_id: projectId } }),
+  cancel: (projectId: number, runId: number) =>
+    api.post<PipelineRun>(`/pipeline/runs/${runId}/cancel`, null, { params: { project_id: projectId } }),
   approve: (projectId: number, runId: number, data: { verification_code: string; comment?: string }) =>
     api.post<PipelineRun>(`/pipeline/runs/${runId}/approve`, data, { params: { project_id: projectId } }),
   resendApprovalCode: (projectId: number, runId: number) =>

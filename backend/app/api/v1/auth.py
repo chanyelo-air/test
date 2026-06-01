@@ -4,7 +4,6 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.auth_cookies import clear_access_token_cookie, set_access_token_cookie
 from app.core.database import get_db
-from app.core.edition import edition_info, is_feature_enabled, menu_item_allowed
 from app.core.security import create_access_token
 from app.models import User
 from app.schemas import LoginRequest, MenuItem, MessageOut, PermissionOut, RoleOut, Token, UserOut
@@ -101,12 +100,7 @@ def _filter_menu(items: list[MenuItem], permissions: set[str]) -> list[MenuItem]
     result: list[MenuItem] = []
     for item in filtered:
         if item.children:
-            children = [c for c in item.children if menu_item_allowed(c.path)]
-            if not children:
-                continue
-            result.append(item.model_copy(update={"children": children}))
-            continue
-        if not menu_item_allowed(item.path):
+            result.append(item.model_copy(update={"children": item.children}))
             continue
         result.append(item.model_copy(update={"children": []}))
     return result
@@ -147,8 +141,6 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
         )
     user: User | None = None
     if body.auth_type == "ldap":
-        if not is_feature_enabled("ldap"):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="LDAP 为商业版功能")
         if not ldap_is_enabled(db):
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="LDAP 未启用，请先在全局配置中开启")
         user = authenticate_ldap(db, body.username, body.password)
@@ -179,8 +171,3 @@ def menus(user: User = Depends(get_current_user)):
     perms = get_user_permissions(user)
     return _filter_menu(MENU_DEFINITION, perms)
 
-
-@router.get("/edition")
-def edition():
-    """公开接口：供登录页与前端判断版本功能。"""
-    return edition_info()

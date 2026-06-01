@@ -10,7 +10,7 @@ ACCESS_TOKEN_COOKIE = "ops_access_token"
 
 
 def _cookie_secure() -> bool:
-    return settings.app_env.lower() in ("production", "prod")
+    return settings.cookie_secure
 
 
 def set_access_token_cookie(response: Response, token: str) -> None:
@@ -26,7 +26,12 @@ def set_access_token_cookie(response: Response, token: str) -> None:
 
 
 def clear_access_token_cookie(response: Response) -> None:
-    response.delete_cookie(key=ACCESS_TOKEN_COOKIE, path="/")
+    response.delete_cookie(
+        key=ACCESS_TOKEN_COOKIE,
+        path="/",
+        secure=_cookie_secure(),
+        samesite="lax",
+    )
 
 
 def read_access_token(request: Request) -> str | None:

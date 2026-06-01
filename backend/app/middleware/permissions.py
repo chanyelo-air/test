@@ -3,19 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
-from app.core.edition import is_feature_enabled
 from app.services.auth_engine import auth_engine
-
-
-def require_feature(feature: str):
-    def checker() -> None:
-        if not is_feature_enabled(feature):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="当前版本不支持此功能，请升级商业版",
-            )
-
-    return checker
 
 
 def require_permission(permission_code: str):

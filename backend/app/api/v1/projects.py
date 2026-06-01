@@ -90,6 +90,7 @@ _GIT_ENV_FIELDS = (
     "build_language",
     "build_language_version",
     "auto_install_runtime",
+    "build_container_image",
     "build_script",
     "publish_target",
     "publish_mode",
@@ -122,6 +123,7 @@ def _copy_app_to_project(db: Session, source_app: App, target_project: Project) 
             build_language=getattr(env, "build_language", None),
             build_language_version=getattr(env, "build_language_version", None),
             auto_install_runtime=getattr(env, "auto_install_runtime", True),
+            build_container_image=getattr(env, "build_container_image", None),
             build_script=getattr(env, "build_script", None),
             publish_target=getattr(env, "publish_target", "remote"),
             publish_mode=getattr(env, "publish_mode", "auto"),
@@ -383,6 +385,7 @@ def _env_out(db: Session, env: AppEnv) -> AppEnvOut:
         build_language=getattr(env, "build_language", None),
         build_language_version=getattr(env, "build_language_version", None),
         auto_install_runtime=bool(getattr(env, "auto_install_runtime", True)),
+        build_container_image=getattr(env, "build_container_image", None),
         build_script=getattr(env, "build_script", None),
         publish_target=getattr(env, "publish_target", "remote") or "remote",
         publish_mode=getattr(env, "publish_mode", "auto") or "auto",
@@ -477,6 +480,7 @@ def create_app_env(
         build_language="none" if deploy_type == "git" else body.build_language,
         build_language_version=None if deploy_type == "git" else body.build_language_version,
         auto_install_runtime=False if deploy_type == "git" else body.auto_install_runtime,
+        build_container_image=(body.build_container_image or "").strip() or None if deploy_type == "git" else None,
         build_script=body.build_script,
         publish_target=publish_target,
         publish_mode=(body.publish_mode or "auto").strip().lower(),
@@ -546,6 +550,10 @@ def update_app_env(
         _set_env_bindings(db, env_id, host_ids, node_ids)
     if deploy_type == "git":
         _clear_git_runtime_settings(env)
+    if body.build_container_image is not None and deploy_type == "git":
+        env.build_container_image = (body.build_container_image or "").strip() or None
+    elif deploy_type != "git":
+        env.build_container_image = None
     db.commit()
     db.refresh(env)
     return _env_out(db, env)

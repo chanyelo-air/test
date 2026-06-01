@@ -5,38 +5,15 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import api_router
 from app.core.config import settings
-from app.core.database import Base, SessionLocal, engine
-from app.core.plugins import get_commercial_plugin, init_commercial_plugin, register_plugin_routers
-from app.core.security_checks import validate_production_secrets, warn_insecure_defaults
-from app.scripts.migrate import run_light_migrations
-from app.scripts.seed import seed_database
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    init_commercial_plugin()
-    validate_production_secrets()
-    warn_insecure_defaults()
-    Base.metadata.create_all(bind=engine)
-    run_light_migrations()
-    db = SessionLocal()
-    try:
-        seed_database(db)
-        plugin = get_commercial_plugin()
-        if plugin:
-            plugin.on_startup(db)
-        from app.tasks.celery_app import apply_celery_config
+    from app.services.cloud_sync_scheduler import start_cloud_sync_scheduler, stop_cloud_sync_scheduler
 
-        apply_celery_config(db)
-        from app.api.v1.pipeline import recover_stale_pipeline_runs
-        from app.services.pipeline_service import prune_all_pipeline_runs
-
-        recover_stale_pipeline_runs()
-        if prune_all_pipeline_runs(db):
-            db.commit()
-    finally:
-        db.close()
+    start_cloud_sync_scheduler()
     yield
+    stop_cloud_sync_scheduler()
 
 
 _is_prod = settings.app_env.lower() in ("production", "prod")
@@ -55,11 +32,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(api_router)
-register_plugin_routers(api_router)
 
 
 @app.get("/health")
 def health():
-    from app.core.edition import edition_info
-
-    return {"status": "ok", "app": settings.app_name, **edition_info()}
+    return {"status": "ok", "app": settings.app_name}

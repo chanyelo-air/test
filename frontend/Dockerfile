@@ -1,11 +1,16 @@
 # syntax=docker/dockerfile:1
+# 国内加速：docker build --build-arg NPM_REGISTRY=https://registry.npmmirror.com -t opsplatform-frontend:latest ./frontend
+
+ARG NPM_REGISTRY=https://registry.npmjs.org
 
 FROM node:20-alpine AS builder
 
+ARG NPM_REGISTRY
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --registry="${NPM_REGISTRY}"
 
 COPY . .
 RUN npm run build

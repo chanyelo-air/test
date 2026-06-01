@@ -16,9 +16,11 @@ from app.services.build_runner_service import (
     render_script,
     resolve_git_workspace,
     run_build_script,
+    run_build_script_in_container,
     script_env,
 )
 from app.services.registry_service import RegistryServiceError, registry_service
+from app.services.pipeline_run_control import clear_run_cancelled, is_run_cancelled
 from app.services.ssh_tunnel import run_remote_command
 
 PipelineCallback = Callable[[str, dict], None]
@@ -250,6 +252,7 @@ class PipelineService:
 
         local_workdir = resolve_git_workspace(env.git_workdir, app.name, build_id)
         remote_hosts = _format_remote_hosts(hosts)
+        build_container_image = (getattr(env, "build_container_image", None) or "").strip()
 
         ctx_map = build_script_context(
             build_id=build_id,
@@ -262,6 +265,7 @@ class PipelineService:
             repo_url=repo_url,
             publish_target=publish_target,
             remote_hosts=remote_hosts,
+            build_container_image=build_container_image,
         )
         ctx_map["{repo_url}"] = repo_url
         env_vars = script_env(ctx_map)
@@ -276,6 +280,7 @@ class PipelineService:
                     return self._fail(db, run, str(exc), on_event)
 
         try:
+            clear_run_cancelled(run.id)
             log_line = self._line_logger(db, run, on_event)
             ws_label = app.name
 
@@ -287,6 +292,17 @@ class PipelineService:
                 self._append_log_line(db, run, f"Git repository: {safe_repo_url} (credential attached)", on_event)
             if env.registry_id and env_vars.get("REGISTRY_HOST"):
                 self._append_log_line(db, run, f"Registry: {env_vars['REGISTRY_HOST']}", on_event)
+            if build_container_image:
+                self._append_log_line(
+                    db, run, f"Compile container: {build_container_image}", on_event
+                )
+            self._append_log_line(
+                db,
+                run,
+                f"Script vars: ref={env_vars.get('ref')} tag={env_vars.get('tag')} "
+                f"BUILD_ID={env_vars.get('BUILD_ID')} IMAGE_TAG={env_vars.get('IMAGE_TAG')}",
+                on_event,
+            )
             merged_env = env_vars
 
             self._set_step(db, run, "fetch", on_event)
@@ -319,13 +335,42 @@ class PipelineService:
                 executed_any = True
                 self._set_step(db, run, step_key, on_event)
                 self._append_log_line(db, run, f"========== [{label}] ==========", on_event)
-                code, out, err = run_build_script(
-                    body,
-                    cwd=local_workdir,
-                    env=merged_env,
-                    on_line=log_line,
-                    workspace_label=ws_label,
-                )
+                use_container = bool(build_container_image and step_key == "compile")
+                if use_container:
+                    self._append_log_line(
+                        db,
+                        run,
+                        f"Run in compile container: {build_container_image}",
+                        on_event,
+                    )
+                elif step_key == "compile" and not build_container_image:
+                    self._append_log_line(
+                        db,
+                        run,
+                        "WARNING: 未配置编译镜像，#编译 段在 Worker 内执行",
+                        on_event,
+                    )
+                if use_container:
+                    code, out, err = run_build_script_in_container(
+                        build_container_image,
+                        body,
+                        cwd=local_workdir,
+                        env=merged_env,
+                        on_line=log_line,
+                        workspace_label=ws_label,
+                        run_id=run.id,
+                    )
+                else:
+                    code, out, err = run_build_script(
+                        body,
+                        cwd=local_workdir,
+                        env=merged_env,
+                        on_line=log_line,
+                        workspace_label=ws_label,
+                        run_id=run.id,
+                    )
+                if code == 130 or is_run_cancelled(run.id):
+                    raise RuntimeError("任务已取消")
                 if code == 0:
                     self._append_log_line(db, run, f"Finished: [{label}] SUCCESS", on_event)
                 else:
@@ -340,14 +385,24 @@ class PipelineService:
             run.current_step = sections[-1][0]
             run.finished_at = datetime.now(timezone.utc)
             db.commit()
+            clear_run_cancelled(run.id)
             self._append_log(db, run, f"Git 任务完成 · Build #{build_number}", on_event)
             self._emit(on_event, "finished", self._snapshot(run))
             return run
         except Exception as exc:
-            self._append_log(db, run, f"ERROR: {exc}", on_event)
-            run.status = "failed"
-            run.finished_at = datetime.now(timezone.utc)
-            db.commit()
+            db.refresh(run)
+            if is_run_cancelled(run.id):
+                self._append_log(db, run, "编译进程已终止", on_event)
+                if run.status not in ("success", "failed", "rolled_back", "rejected"):
+                    run.status = "failed"
+                    run.finished_at = datetime.now(timezone.utc)
+                    db.commit()
+            else:
+                self._append_log(db, run, f"ERROR: {exc}", on_event)
+                run.status = "failed"
+                run.finished_at = datetime.now(timezone.utc)
+                db.commit()
+            clear_run_cancelled(run.id)
             self._emit(on_event, "finished", self._snapshot(run))
             return run
 

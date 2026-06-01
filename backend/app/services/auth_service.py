@@ -2,7 +2,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.security import get_password_hash, verify_password
 from app.models import AuthSource, Permission, Role, User, UserRole
-from app.core.plugins import get_commercial_plugin
+from app.services.ldap import ldap_service
 
 
 def get_user_permissions(user: User) -> set[str]:
@@ -30,10 +30,7 @@ def authenticate_local(db: Session, username: str, password: str) -> User | None
 
 
 def authenticate_ldap(db: Session, username: str, password: str) -> User | None:
-    plugin = get_commercial_plugin()
-    if not plugin:
-        return None
-    profile = plugin.authenticate_ldap(db, username, password)
+    profile = ldap_service.authenticate(db, username, password)
     if not profile:
         return None
     user = (

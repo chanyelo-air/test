@@ -301,7 +301,7 @@ onMounted(load)
         :closable="false"
         show-icon
         style="margin-bottom: 16px"
-        title="云 AK/SK 用于 CMDB 手动同步 ECS/CVM 实例，需具备只读云 API 权限"
+        title="云 AK/SK 用于全局配置中的云主机同步规则，需具备只读云 API 权限"
       />
       <el-alert
         v-if="isGitHttp"

@@ -29,3 +29,15 @@ def configure_ssh_client(client: paramiko.SSHClient) -> None:
         client.set_missing_host_key_policy(paramiko.RejectPolicy())
     else:
         client.set_missing_host_key_policy(_SaveHostKeyPolicy(KNOWN_HOSTS_PATH))
+
+
+def format_ssh_connect_error(exc: BaseException) -> str:
+    msg = str(exc).strip()
+    if "not found in known_hosts" in msg.lower():
+        return (
+            f"{msg}。"
+            "生产环境已开启 SSH_STRICT_HOST_KEYS：请先在 backend 容器内执行 "
+            f"`ssh-keyscan -p <端口> <主机> >> {KNOWN_HOSTS_PATH}` 录入指纹，"
+            "或将根目录 .env 中 SSH_STRICT_HOST_KEYS 设为 false 后首次连接自动信任。"
+        )
+    return msg or exc.__class__.__name__

@@ -1,6 +1,32 @@
 #!/bin/sh
 set -e
 
+# 挂载的 backend_data 卷首次创建时属 root，需先修正权限再以 app 用户运行
+if [ "$(id -u)" = "0" ]; then
+  mkdir -p /app/data/builds /app/data/branding /app/data/uploads/branding
+  chown -R app:app /app/data
+
+  # gosu 会丢弃 compose group_add 的附加组，需把 app 加入 docker.sock 所在组
+  for sock in /var/run/docker.sock /run/docker.sock; do
+    if [ -S "$sock" ]; then
+      SOCK_GID=$(stat -c '%g' "$sock" 2>/dev/null || stat -f '%g' "$sock" 2>/dev/null || true)
+      if [ -n "$SOCK_GID" ]; then
+        GROUP_NAME=$(getent group "$SOCK_GID" | cut -d: -f1)
+        if [ -z "$GROUP_NAME" ]; then
+          GROUP_NAME=dockersock
+          groupadd -g "$SOCK_GID" "$GROUP_NAME" 2>/dev/null || GROUP_NAME=$(getent group "$SOCK_GID" | cut -d: -f1)
+        fi
+        if [ -n "$GROUP_NAME" ]; then
+          usermod -aG "$GROUP_NAME" app 2>/dev/null || true
+        fi
+      fi
+      break
+    fi
+  done
+
+  exec gosu app "$0" "$@"
+fi
+
 if [ -n "${DATABASE_URL}" ] && echo "${DATABASE_URL}" | grep -qi postgres; then
   echo "[entrypoint] waiting for PostgreSQL..."
   python <<'PY'
@@ -43,5 +69,19 @@ for i in range(60):
 PY
 fi
 
-mkdir -p /app/data/builds /app/data/branding
+mkdir -p /app/data/builds /app/data/branding /app/data/uploads/branding
+
+if { [ -S /var/run/docker.sock ] || [ -S /run/docker.sock ]; } && ! command -v docker >/dev/null 2>&1; then
+  echo "[entrypoint] ERROR: docker.sock 已挂载但容器内无 docker 命令，请无缓存重建 backend 镜像" >&2
+  exit 127
+fi
+
+# 仅 backend（uvicorn）启动前初始化数据库；celery 依赖 backend healthy 后启动
+case " $* " in
+  *" uvicorn "*)
+    echo "[entrypoint] bootstrap database..."
+    python -m app.bootstrap
+    ;;
+esac
+
 exec "$@"

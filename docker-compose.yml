@@ -1,88 +1,106 @@
-# Local development — hot reload + exposed DB/Redis ports.
-# Production: docker compose -f docker-compose.prod.yml up -d --build
+# 仅启动已构建镜像（需先 build 并 tag，见 .env.example 中 OPS_*_IMAGE）
+#   docker build -t opsplatform-backend:latest ./backend
+#   docker build -t opsplatform-frontend:latest ./frontend
+#   docker compose up -d
 
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-opsplatform}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-opsplatform}
       POSTGRES_DB: ${POSTGRES_DB:-opsplatform}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-opsplatform}"]
-      interval: 5s
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-opsplatform} -d ${POSTGRES_DB:-opsplatform}"]
+      interval: 10s
       timeout: 5s
       retries: 10
+      start_period: 20s
 
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
+      interval: 10s
+      timeout: 5s
       retries: 10
 
   backend:
-    build: ./backend
+    image: ${OPS_BACKEND_IMAGE:-opsplatform-backend:latest}
+    restart: unless-stopped
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-opsplatform}:${POSTGRES_PASSWORD:-opsplatform}@postgres:5432/${POSTGRES_DB:-opsplatform}
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
-      CORS_ORIGINS: http://localhost,http://localhost:5173
-    ports:
-      - "8000:8000"
+    volumes:
+      - backend_data:/app/data
+      - ${DOCKER_SOCKET_HOST_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+    group_add:
+      - ${DOCKER_GID:-999}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-    volumes:
-      - ./backend:/app
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
 
   celery:
-    build: ./backend
+    image: ${OPS_BACKEND_IMAGE:-opsplatform-backend:latest}
+    restart: unless-stopped
     env_file: .env
     environment:
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-opsplatform}:${POSTGRES_PASSWORD:-opsplatform}@postgres:5432/${POSTGRES_DB:-opsplatform}
+      REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
     volumes:
-      - ./backend:/app
-    command: celery -A app.tasks.celery_app.celery_app worker --loglevel=info
+      - backend_data:/app/data
+      - ${DOCKER_SOCKET_HOST_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+    group_add:
+      - ${DOCKER_GID:-999}
+    depends_on:
+      backend:
+        condition: service_healthy
+    command:
+      [
+        "celery",
+        "-A",
+        "app.tasks.celery_app.celery_app",
+        "worker",
+        "--loglevel=info",
+        "--concurrency=${CELERY_CONCURRENCY:-2}",
+      ]
 
   frontend:
-    build: ./frontend
+    image: ${OPS_FRONTEND_IMAGE:-opsplatform-frontend:latest}
+    restart: unless-stopped
     ports:
-      - "80:80"
+      - "${HTTP_PORT:-80}:80"
     depends_on:
-      - backend
-
-  frontend-dev:
-    image: node:20-alpine
-    working_dir: /app
-    volumes:
-      - ./frontend:/app
-    ports:
-      - "5173:5173"
-    command: sh -c "npm install && npm run dev"
-    depends_on:
-      - backend
-    profiles:
-      - dev
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
 volumes:
   postgres_data:
+  redis_data:
+  backend_data:

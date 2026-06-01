@@ -1,4 +1,4 @@
-"""资产授权 API（商业版）。"""
+"""资产授权 API。"""
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
@@ -14,8 +14,7 @@ from app.schemas import (
     MessageOut,
     ProjectOut,
 )
-from opsplatform_commercial.deps import require_commercial_active, require_commercial_feature
-from opsplatform_commercial.services.asset_grants import (
+from app.services.asset_grants import (
     ACTIONS_BY_TARGET,
     create_grants_multi,
     enrich_grant,
@@ -24,14 +23,10 @@ from opsplatform_commercial.services.asset_grants import (
     validate_grant_payload,
 )
 
-router = APIRouter(prefix="/cmdb", tags=["CMDB-商业"])
+router = APIRouter(prefix="/cmdb", tags=["CMDB"])
 
 
-@router.get(
-    "/asset-grants/projects",
-    response_model=list[ProjectOut],
-    dependencies=[Depends(require_commercial_active), Depends(require_commercial_feature("asset_grants"))],
-)
+@router.get("/asset-grants/projects", response_model=list[ProjectOut])
 def list_asset_grant_projects(
     db: Session = Depends(get_db),
     _: object = Depends(require_permission("asset_grant:view")),
@@ -39,19 +34,12 @@ def list_asset_grant_projects(
     return db.query(Project).order_by(Project.name).all()
 
 
-@router.get(
-    "/asset-grants/actions",
-    dependencies=[Depends(require_commercial_active), Depends(require_commercial_feature("asset_grants"))],
-)
+@router.get("/asset-grants/actions")
 def list_asset_grant_actions(_: object = Depends(require_permission("asset_grant:view"))):
     return ACTIONS_BY_TARGET
 
 
-@router.get(
-    "/asset-grants/resources",
-    response_model=AssetGrantResourcesOut,
-    dependencies=[Depends(require_commercial_active), Depends(require_commercial_feature("asset_grants"))],
-)
+@router.get("/asset-grants/resources", response_model=AssetGrantResourcesOut)
 def get_asset_grant_resources(
     project_id: int = Query(..., ge=1),
     db: Session = Depends(get_db),
@@ -63,11 +51,7 @@ def get_asset_grant_resources(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-@router.get(
-    "/asset-grants",
-    response_model=list[AssetGrantOut],
-    dependencies=[Depends(require_commercial_active), Depends(require_commercial_feature("asset_grants"))],
-)
+@router.get("/asset-grants", response_model=list[AssetGrantOut])
 def list_asset_grants(
     db: Session = Depends(get_db),
     _: object = Depends(require_permission("asset_grant:view")),
@@ -76,12 +60,7 @@ def list_asset_grants(
     return [AssetGrantOut(**enrich_grant(db, g)) for g in grants]
 
 
-@router.post(
-    "/asset-grants/batch",
-    response_model=list[AssetGrantOut],
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_commercial_active), Depends(require_commercial_feature("asset_grants"))],
-)
+@router.post("/asset-grants/batch", response_model=list[AssetGrantOut], status_code=status.HTTP_201_CREATED)
 def create_asset_grants_batch(
     body: AssetGrantBatchCreate,
     db: Session = Depends(get_db),
@@ -102,12 +81,7 @@ def create_asset_grants_batch(
     return [AssetGrantOut(**enrich_grant(db, g)) for g in grants]
 
 
-@router.post(
-    "/asset-grants",
-    response_model=AssetGrantOut,
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_commercial_active), Depends(require_commercial_feature("asset_grants"))],
-)
+@router.post("/asset-grants", response_model=AssetGrantOut, status_code=status.HTTP_201_CREATED)
 def create_asset_grant(
     body: AssetGrantCreate,
     db: Session = Depends(get_db),
@@ -143,11 +117,7 @@ def create_asset_grant(
     return AssetGrantOut(**enrich_grant(db, grant))
 
 
-@router.delete(
-    "/asset-grants/{grant_id}",
-    response_model=MessageOut,
-    dependencies=[Depends(require_commercial_active), Depends(require_commercial_feature("asset_grants"))],
-)
+@router.delete("/asset-grants/{grant_id}", response_model=MessageOut)
 def delete_asset_grant(
     grant_id: int,
     db: Session = Depends(get_db),

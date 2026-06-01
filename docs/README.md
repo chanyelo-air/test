@@ -10,8 +10,6 @@ OpsPlatform 是一套面向运维与研发团队的 **DevOps 运维平台**，�
 | [部署文档](./部署文档.md) | 开发/生产环境部署、升级、备份与排障 |
 | [部署架构](./部署架构.md) | 系统架构、网络拓扑、组件说明与安全设计 |
 | [任务与发布配置说明](./任务与发布配置说明.md) | Git/Docker 发布脚本、占位符与远程发布详解 |
-| [版本划分](./版本划分.md) | 开源版 vs 商业版功能对照与导出推送 |
-| [License 授权说明](./License授权说明.md) | 商业版 License 签发与部署 |
 | [PPT 演示文稿（HTML）](./ppt/OpsPlatform介绍.html) | 浏览器打开即可演示（← → 翻页，F 全屏） |
 | [PPT 源文件（Marp）](./ppt/OpsPlatform介绍.md) | Markdown 幻灯片，可用 Marp 导出 PDF/PPTX |
 | [PPT 生成脚本](../scripts/generate_ppt.py) | 运行后输出 `OpsPlatform介绍.pptx` |
@@ -33,12 +31,14 @@ python scripts/generate_ppt.py
 ```bash
 # 开发环境
 cp .env.example .env
+docker build -t opsplatform-backend:latest ./backend
+docker build -t opsplatform-frontend:latest ./frontend
 docker compose up -d
 
 # 生产环境
 cp .env.production.example .env
 # 编辑 .env 填写密钥与密码
-docker compose -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.prod.yml up -d
 ```
 
 默认访问：`http://localhost`（生产）或 `http://localhost:5173`（前端 dev profile）。

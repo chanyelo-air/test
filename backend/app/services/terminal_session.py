@@ -8,13 +8,11 @@ from sqlalchemy.orm import Session
 from app.core.database import SessionLocal
 from app.models import AuditLog, Host
 from app.services.auth_engine import auth_engine
-from app.services.commercial_facade import (
-    SessionCastRecorder,
-    check_dangerous_command,
-    end_session_record,
-    start_session_record,
-)
+from app.services.security import security_service
+from app.services.session_cast_recorder import SessionCastRecorder
+from app.services.ssh_host_keys import format_ssh_connect_error
 from app.services.ssh_tunnel import close_ssh_client, open_ssh_client
+from app.services.terminal_guard import check_dangerous_command
 
 
 class SpugSSHSession:
@@ -75,20 +73,13 @@ class SpugSSHSession:
             self.cast_recorder.flush()
 
     def _start_session_record(self) -> None:
-        from app.core.edition import is_feature_enabled
-
-        if not is_feature_enabled("session_recordings"):
-            return
         db = SessionLocal()
         try:
-            record = start_session_record(
+            record = security_service.start_session_record(
                 db, self.user_id, self.host.id, self.ip_address
             )
-            if not record:
-                return
             self.session_record_id = record.id
-            if SessionCastRecorder:
-                self.cast_recorder = SessionCastRecorder(
+            self.cast_recorder = SessionCastRecorder(
                     record.id,
                     width=self.term_cols,
                     height=self.term_rows,
@@ -105,7 +96,7 @@ class SpugSSHSession:
             return
         db = SessionLocal()
         try:
-            end_session_record(db, self.session_record_id, status=status)
+            security_service.end_session_record(db, self.session_record_id, status=status)
         finally:
             db.close()
         self.session_record_id = None
@@ -229,7 +220,7 @@ class SpugSSHSession:
             self._start_session_record()
             self._audit("terminal:connect", {"host": self.host.name, "session_id": self.session_record_id})
         except Exception as exc:
-            await self.close_with_message(f"连接主机失败: {exc}")
+            await self.close_with_message(f"连接主机失败: {format_ssh_connect_error(exc)}")
             return
 
         Thread(target=self.loop_read, daemon=True).start()

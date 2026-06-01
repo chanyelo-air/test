@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app.models import DangerousCommandRule, TerminalSessionRecord
-from opsplatform_commercial.services.terminal_guard import invalidate_rules_cache, seed_default_rules
+from app.services.terminal_guard import invalidate_rules_cache, seed_default_rules
 
 MAX_TRANSCRIPT = 2 * 1024 * 1024
 

@@ -29,6 +29,8 @@ function bootstrap() {
   void useEnvDefinitionsStore().load()
 }
 
-bootstrap().catch((err) => {
+try {
+  bootstrap()
+} catch (err) {
   console.error('[bootstrap]', err)
-})
+}

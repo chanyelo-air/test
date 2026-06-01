@@ -7,7 +7,7 @@ from app.core.database import SessionLocal
 from app.models import Host, JobHostResult, JobRun, AuditLog
 from app.services.auth_engine import auth_engine
 from app.services.ssh_tunnel import run_remote_command
-from app.services.commercial_facade import check_script_dangerous
+from app.services.terminal_guard import check_script_dangerous
 
 
 def get_executable_hosts(db: Session, user, project_id: int | None = None) -> list[Host]:

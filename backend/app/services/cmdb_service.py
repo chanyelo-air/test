@@ -387,6 +387,42 @@ def sync_cloud_hosts(
     }
 
 
+def execute_cloud_sync_rule(db: Session, rule) -> dict[str, Any]:
+    """执行单条云同步规则并更新最近同步状态。"""
+    from app.models import CloudSyncRule
+
+    if not isinstance(rule, CloudSyncRule):
+        rule = db.query(CloudSyncRule).filter(CloudSyncRule.id == rule).first()
+        if not rule:
+            raise CmdbServiceError("同步规则不存在")
+    try:
+        result = sync_cloud_hosts(
+            db,
+            rule.provider,
+            rule.credential_id,
+            rule.region,
+            rule.node_id,
+        )
+        err_count = len(result.get("errors") or [])
+        msg = (
+            f"新增 {result['created']}，更新 {result['updated']}，"
+            f"共拉取 {result['total_fetched']}"
+        )
+        if err_count:
+            msg += f"，{err_count} 条跳过/失败"
+        rule.last_sync_at = datetime.now(timezone.utc)
+        rule.last_sync_status = "success" if err_count == 0 else "partial"
+        rule.last_sync_message = msg[:512]
+        db.commit()
+        return result
+    except Exception as exc:
+        rule.last_sync_at = datetime.now(timezone.utc)
+        rule.last_sync_status = "failed"
+        rule.last_sync_message = str(exc)[:512]
+        db.commit()
+        raise
+
+
 def _hosts_for_export(db: Session, node_id: int | None) -> list[Host]:
     query = db.query(Host).order_by(Host.id.asc())
     if node_id is not None:

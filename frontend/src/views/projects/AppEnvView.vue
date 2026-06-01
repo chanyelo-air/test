@@ -39,6 +39,7 @@ const envForm = ref({
   git_repo_url: '',
   git_credential_id: null as number | null,
   git_ref_mode: 'both' as 'tag' | 'branch' | 'both',
+  build_container_image: '',
   build_script: '',
   publish_target: 'remote' as 'local' | 'remote',
   port_mappings: '',
@@ -102,8 +103,9 @@ function defaultEnvForm() {
     git_repo_url: '',
     git_credential_id: null as number | null,
     git_ref_mode: 'both' as 'tag' | 'branch' | 'both',
+    build_container_image: '',
     build_script:
-      '#编译\necho "compile ${BUILD_ID}"\n#发布\necho "publish -> ${PUBLISH_TARGET}"',
+      '#编译\ndotnet publish -c Release -o ./publish\n#发布\ndocker build -t myapp:{image_tag} .\ndocker run -d --name myapp myapp:{image_tag}',
     publish_target: 'remote' as 'local' | 'remote',
     port_mappings: '8080:8080',
     network_mode: 'bridge',
@@ -122,6 +124,7 @@ function loadEnvToForm(env: any) {
     git_repo_url: env.git_repo_url || '',
     git_credential_id: env.git_credential_id ?? null,
     git_ref_mode: env.git_ref_mode || 'both',
+    build_container_image: env.build_container_image || '',
     build_script: env.build_script || '',
     publish_target: env.publish_target === 'local' ? 'local' : 'remote',
     port_mappings: env.port_mappings || (env.container_port ? `${env.container_port}:${env.container_port}` : ''),
@@ -312,13 +315,15 @@ async function saveEnv() {
   saving.value = true
   try {
     if (editingEnv.value) {
-      await projectApi.updateEnv(
+      const { data } = await projectApi.updateEnv(
         projectStore.currentProjectId,
         selectedAppId.value,
         editingEnv.value.id,
         payload,
       )
       ElMessage.success('任务已更新')
+      await loadApps()
+      loadEnvToForm(data)
     } else {
       const { data } = await projectApi.createEnv(
         projectStore.currentProjectId,
@@ -332,8 +337,6 @@ async function saveEnv() {
       loadEnvToForm(data)
       return
     }
-    await loadApps()
-    if (editingEnv.value) loadEnvToForm(editingEnv.value)
   } catch (e: any) {
     ElMessage.error(e.response?.data?.detail || '保存失败')
   } finally {
@@ -665,6 +668,18 @@ watch(() => projectStore.currentProjectId, () => {
           </el-select>
         </el-form-item>
         </template>
+        <el-form-item v-if="isGitDeploy" label="编译镜像">
+          <el-input
+            v-model="envForm.build_container_image"
+            placeholder="如 maven:3.9-eclipse-temurin-17、node:20、mcr.microsoft.com/dotnet/sdk:8.0"
+            :disabled="!canManageApp"
+            clearable
+          />
+          <p class="field-hint">
+            填写后 <code>#编译</code> 段在该镜像内执行（含 <code>docker build</code> 时会自动注入 docker CLI + socket）；
+            <code>#发布</code> 段在 Worker 执行。镜像版本推荐 <code>{image_tag}</code> 或 <code>$IMAGE_TAG</code>。
+          </p>
+        </el-form-item>
         <el-form-item v-if="isGitDeploy" label="脚本" required>
           <el-input
             v-model="envForm.build_script"
@@ -709,6 +724,18 @@ watch(() => projectStore.currentProjectId, () => {
 .select-option-meta {
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+.field-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--el-text-color-secondary);
+}
+.field-hint code {
+  font-size: 11px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--el-fill-color-light);
 }
 .mono {
   font-family: ui-monospace, monospace;

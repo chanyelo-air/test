@@ -47,11 +47,6 @@ const moveHostIds = ref<number[]>([])
 const moving = ref(false)
 const selectedHosts = ref<any[]>([])
 
-const cloudRegions = ref<{ aliyun: string[]; tencent: string[] }>({ aliyun: [], tencent: [] })
-const syncDialogVisible = ref(false)
-const syncProvider = ref<'aliyun' | 'tencent'>('aliyun')
-const syncLoading = ref(false)
-const syncForm = ref({ node_id: null as number | null, credential_id: null as number | null, region: '' })
 const importInput = ref<HTMLInputElement | null>(null)
 const importLoading = ref(false)
 
@@ -61,16 +56,6 @@ const SOURCE_LABELS: Record<string, string> = {
   excel: 'Excel',
   manual: '手动',
 }
-
-const cloudCredentials = computed(() =>
-  credentials.value.filter(
-    (c) => c.cred_type === 'cloud_aksk' && (!c.description || c.description === syncProvider.value),
-  ),
-)
-
-const regionOptions = computed(() =>
-  syncProvider.value === 'aliyun' ? cloudRegions.value.aliyun : cloudRegions.value.tencent,
-)
 
 const HOST_TYPE_MAP: Record<string, { label: string; type: string }> = {
   direct: { label: '外网直连', type: 'success' },
@@ -365,55 +350,6 @@ function openSftp(row: any) {
   openTerminalWindow({ host_id: String(host.id), tab: 'sftp' })
 }
 
-function openSyncDialog() {
-  if (!flatNodes.value.length) {
-    ElMessage.warning('请先创建资产分组')
-    return
-  }
-  syncProvider.value = 'aliyun'
-  syncForm.value = {
-    node_id: currentNode.value?.id ?? flatNodes.value[0]?.id ?? null,
-    credential_id: cloudCredentials.value[0]?.id ?? null,
-    region: regionOptions.value[0] || '',
-  }
-  syncDialogVisible.value = true
-}
-
-function onSyncProviderChange() {
-  syncForm.value.credential_id = cloudCredentials.value[0]?.id ?? null
-  syncForm.value.region = regionOptions.value[0] || ''
-}
-
-async function runCloudSync() {
-  if (!syncForm.value.node_id || !syncForm.value.credential_id || !syncForm.value.region) {
-    ElMessage.warning('请选择目标分组、云凭证和区域')
-    return
-  }
-  syncLoading.value = true
-  try {
-    const payload = {
-      credential_id: syncForm.value.credential_id,
-      region: syncForm.value.region,
-      node_id: syncForm.value.node_id,
-    }
-    const { data } =
-      syncProvider.value === 'aliyun'
-        ? await cmdbApi.syncAliyun(payload)
-        : await cmdbApi.syncTencent(payload)
-    const errHint = data.errors.length ? `，${data.errors.length} 条跳过/失败` : ''
-    ElMessage.success(`同步完成：新增 ${data.created}，更新 ${data.updated}，共拉取 ${data.total_fetched}${errHint}`)
-    if (data.errors.length) {
-      ElMessageBox.alert(data.errors.slice(0, 10).join('\n'), '同步详情', { type: 'warning' })
-    }
-    syncDialogVisible.value = false
-    await refreshHosts()
-  } catch (e: any) {
-    ElMessage.error(e.response?.data?.detail || '同步失败')
-  } finally {
-    syncLoading.value = false
-  }
-}
-
 function triggerImport() {
   if (!currentNode.value) {
     ElMessage.warning('请先选择资产分组')
@@ -461,13 +397,8 @@ async function downloadTemplate() {
   }
 }
 
-async function loadCloudRegions() {
-  const { data } = await cmdbApi.cloudRegions()
-  cloudRegions.value = data
-}
-
 onMounted(async () => {
-  await Promise.all([loadTree(), loadCredentials(), loadJumpHosts(), loadCloudRegions(), loadAllHosts()])
+  await Promise.all([loadTree(), loadCredentials(), loadJumpHosts(), loadAllHosts()])
 })
 </script>
 
@@ -518,7 +449,6 @@ onMounted(async () => {
             <span>{{ hostListTitle }}</span>
             <div class="header-actions">
               <template v-if="canManage">
-                <el-button size="small" @click="openSyncDialog">同步云主机</el-button>
                 <el-button v-if="currentNode" size="small" :loading="importLoading" @click="triggerImport">导入 Excel</el-button>
                 <el-button link type="primary" size="small" @click="downloadTemplate">下载模板</el-button>
                 <el-button type="primary" size="small" @click="openHostDialog()">添加主机</el-button>
@@ -620,39 +550,6 @@ onMounted(async () => {
   </el-row>
 
   <input ref="importInput" type="file" accept=".xlsx,.xls" style="display: none" @change="onImportFile" />
-
-  <el-dialog v-model="syncDialogVisible" title="同步云主机" width="480px">
-    <el-form label-width="90px">
-      <el-form-item label="目标分组" required>
-        <el-select v-model="syncForm.node_id" placeholder="选择同步到哪个分组" style="width: 100%">
-          <el-option v-for="n in flatNodes" :key="n.id" :label="n.label" :value="n.id" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="云厂商" required>
-        <el-radio-group v-model="syncProvider" @change="onSyncProviderChange">
-          <el-radio-button label="aliyun">阿里云</el-radio-button>
-          <el-radio-button label="tencent">腾讯云</el-radio-button>
-        </el-radio-group>
-      </el-form-item>
-      <el-form-item label="云凭证" required>
-        <el-select v-model="syncForm.credential_id" placeholder="选择云 AK/SK" style="width: 100%">
-          <el-option v-for="c in cloudCredentials" :key="c.id" :label="c.name" :value="c.id" />
-        </el-select>
-        <div v-if="!cloudCredentials.length" class="form-hint">
-          请先在「密钥中心 → 凭证管理」添加对应厂商的云 AK/SK
-        </div>
-      </el-form-item>
-      <el-form-item label="区域" required>
-        <el-select v-model="syncForm.region" filterable allow-create placeholder="选择或输入区域" style="width: 100%">
-          <el-option v-for="r in regionOptions" :key="r" :label="r" :value="r" />
-        </el-select>
-      </el-form-item>
-    </el-form>
-    <template #footer>
-      <el-button @click="syncDialogVisible = false">取消</el-button>
-      <el-button type="primary" :loading="syncLoading" @click="runCloudSync">开始同步</el-button>
-    </template>
-  </el-dialog>
 
   <el-dialog
     v-model="nodeDialogVisible"

@@ -31,11 +31,6 @@ class Settings(BaseSettings):
 
     app_name: str = "OpsPlatform"
     app_env: str = "development"
-    # commercial | opensource — 商业版启用全部功能；开源版仅核心功能
-    app_edition: str = "commercial"
-    license_key: str = ""
-    license_file: str = ""
-    license_dev_skip: bool = False
     secret_key: str = "change-me"
 
     database_url: str = ""
@@ -74,8 +69,25 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:5173,http://localhost"
 
+    # 仅 HTTPS 部署时设为 true；HTTP 访问时 Secure Cookie 不会被浏览器保存，导致登录后仍 401
+    cookie_secure: bool = False
+
+    # Celery 在容器内时，docker run -v 需宿主机路径（与 /app/data 卷 bind 挂载一致）
+    build_host_data_path: str = ""
+
+    # 宿主机 Docker 套接字路径（compose volumes 左侧路径）
+    docker_socket_host_path: str = "/var/run/docker.sock"
+
     default_admin_username: str = "admin"
     default_admin_password: str = "admin123"
+
+    @model_validator(mode="after")
+    def normalize_secrets(self) -> "Settings":
+        # 去掉首尾空白与 Windows CRLF，避免 .env 换行导致校验失败
+        self.secret_key = self.secret_key.strip().strip("\r")
+        self.jwt_secret_key = self.jwt_secret_key.strip().strip("\r")
+        self.aes_master_key = self.aes_master_key.strip().strip("\r")
+        return self
 
     @model_validator(mode="after")
     def apply_bootstrap_defaults(self) -> "Settings":

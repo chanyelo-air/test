@@ -8,6 +8,7 @@ import { useEditionStore } from '@/stores/edition'
 import ProjectConfigPanel from '@/components/ProjectConfigPanel.vue'
 import PlatformLogoUpload from '@/components/PlatformLogoUpload.vue'
 import PlatformEnvDefinitions from '@/components/PlatformEnvDefinitions.vue'
+import CloudSyncRulesPanel from '@/components/CloudSyncRulesPanel.vue'
 import { settingsApi, type SystemSettingField, type SystemSettingGroup } from '@/api'
 import { useEnvDefinitionsStore } from '@/stores/envDefinitions'
 
@@ -63,6 +64,7 @@ const SECTION_DESCRIPTIONS: Record<string, string> = {
   security: '配置审计日志、会话录像保留天数及 Web 终端水印；保存后立即生效。',
   ldap: '配置 LDAP 登录，启用后用户可使用企业目录账号登录平台。',
   webhook: '配置发布审批 Webhook，需审批的发布触发后向企业微信、钉钉等推送验证码。',
+  cmdb: '配置云主机自动同步间隔，并管理手动/自动同步规则（按顶栏当前项目隔离）。',
 }
 
 const sectionDesc = computed(() => SECTION_DESCRIPTIONS[activeSection.value] || '')
@@ -321,7 +323,12 @@ onMounted(async () => {
                   <el-switch v-model="form[field.key]" :disabled="!canManage" />
                 </template>
                 <template v-else-if="field.type === 'int'">
-                  <el-input-number v-model="form[field.key]" :disabled="!canManage" :min="1" />
+                  <el-input-number
+                    v-model="form[field.key]"
+                    :disabled="!canManage"
+                    :min="field.key === 'cloud_sync_auto_interval_minutes' ? 5 : 1"
+                    :max="field.key === 'cloud_sync_auto_interval_minutes' ? 1440 : undefined"
+                  />
                 </template>
                 <template v-else-if="field.type === 'select'">
                   <el-select v-model="form[field.key]" :disabled="!canManage" style="width: 100%">
@@ -365,6 +372,8 @@ onMounted(async () => {
             <el-button :loading="testingWebhook" @click="testWebhook">测试 Webhook</el-button>
           </el-form-item>
         </el-form>
+
+        <CloudSyncRulesPanel v-if="activeGroup?.key === 'cmdb'" :disabled="!canManage" />
       </section>
     </div>
   </el-card>

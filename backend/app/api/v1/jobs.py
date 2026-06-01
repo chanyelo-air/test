@@ -21,7 +21,7 @@ from app.schemas import (
 )
 from app.services.auth_engine import auth_engine
 from app.services.job_service import get_executable_hosts, job_service
-from app.services.commercial_facade import check_script_dangerous
+from app.services.terminal_guard import check_script_dangerous
 from app.services.redis_lock import celery_available
 
 router = APIRouter(prefix="/jobs", tags=["批量作业"])
