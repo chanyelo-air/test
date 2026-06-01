@@ -1,0 +1,101 @@
+import json
+from pathlib import Path
+
+from pydantic import model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _load_bootstrap_file() -> dict[str, str]:
+    path = Path(__file__).resolve().parent.parent.parent / "data" / "system_config.json"
+    if not path.exists():
+        return {}
+    try:
+        from app.core.crypto import try_decrypt_secret
+
+        secret_keys = {"database_url", "redis_url", "celery_broker_url", "celery_result_backend"}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        out: dict[str, str] = {}
+        for k, v in data.items():
+            raw = str(v)
+            if k in secret_keys and raw.strip():
+                out[k] = try_decrypt_secret(raw)
+            else:
+                out[k] = raw
+        return out
+    except Exception:
+        return {}
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    app_name: str = "OpsPlatform"
+    app_env: str = "development"
+    # commercial | opensource — 商业版启用全部功能；开源版仅核心功能
+    app_edition: str = "commercial"
+    license_key: str = ""
+    license_file: str = ""
+    license_dev_skip: bool = False
+    secret_key: str = "change-me"
+
+    database_url: str = ""
+    redis_url: str = ""
+    celery_broker_url: str = ""
+    celery_result_backend: str = ""
+
+    jwt_secret_key: str = "change-me-jwt"
+    jwt_algorithm: str = "HS256"
+    jwt_access_token_expire_minutes: int = 480
+
+    aes_master_key: str = "change-me-32-byte-key-for-aes!!"
+
+    ldap_enabled: bool = False
+    ldap_server: str = "ldap://ldap.example.com:389"
+    ldap_base_dn: str = "dc=example,dc=com"
+    ldap_user_dn_template: str = "uid={username},ou=users,dc=example,dc=com"
+    ldap_bind_dn: str = ""
+    ldap_bind_password: str = ""
+    ldap_user_search_filter: str = "(uid={username})"
+
+    harbor_url: str = ""
+    harbor_username: str = ""
+    harbor_password: str = ""
+    harbor_verify_ssl: bool = True
+
+    pipeline_use_celery: bool = True
+    pipeline_lock_ttl_seconds: int = 1800
+    pipeline_approval_webhook_url: str = ""
+    pipeline_approval_webhook_type: str = "auto"
+    pipeline_approval_code_length: int = 6
+    pipeline_approval_code_ttl_seconds: int = 1800
+    pipeline_approval_webhook_timeout_seconds: int = 10
+
+    ssh_strict_host_keys: bool = False
+
+    cors_origins: str = "http://localhost:5173,http://localhost"
+
+    default_admin_username: str = "admin"
+    default_admin_password: str = "admin123"
+
+    @model_validator(mode="after")
+    def apply_bootstrap_defaults(self) -> "Settings":
+        bootstrap = _load_bootstrap_file()
+        if not self.database_url.strip():
+            self.database_url = bootstrap.get("database_url") or "sqlite:///./data/opsplatform.db"
+        # 界面保存的 bootstrap 文件优先于 .env（避免本地 .env 仍指向 docker 服务名）
+        for key in ("redis_url", "celery_broker_url", "celery_result_backend"):
+            bval = str(bootstrap.get(key, "") or "").strip()
+            if bval:
+                setattr(self, key, bval)
+        return self
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def harbor_enabled(self) -> bool:
+        return bool(self.harbor_url and self.harbor_username)
+
+
+settings = Settings()

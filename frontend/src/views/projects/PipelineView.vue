@@ -1,0 +1,1548 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { ArrowRight, Promotion } from '@element-plus/icons-vue'
+import { pipelineApi, pipelineWsUrl, projectApi, type AppWithEnvs, type PipelineRun } from '@/api'
+import { useAuthStore } from '@/stores/auth'
+import { useEnvDefinitionsStore } from '@/stores/envDefinitions'
+import { useProjectStore } from '@/stores/project'
+const router = useRouter()
+const auth = useAuthStore()
+const projectStore = useProjectStore()
+const envDefinitions = useEnvDefinitionsStore()
+const runs = ref<PipelineRun[]>([])
+const apps = ref<AppWithEnvs[]>([])
+const loading = ref(false)
+const deployVisible = ref(false)
+const deploying = ref(false)
+const logDrawerVisible = ref(false)
+const liveLogs = ref('')
+const activeRun = ref<PipelineRun | null>(null)
+const logBoxRef = ref<HTMLElement | null>(null)
+const imageTags = ref<string[]>([])
+const gitRefs = ref<Array<{ name: string; ref_type: 'tag' | 'branch' }>>([])
+const tagsLoading = ref(false)
+const tagsLoaded = ref(false)
+const rollbacking = ref(false)
+const approving = ref(false)
+const selectedEnvName = ref<string | null>(null)
+const selectedEnvId = ref<number | null>(null)
+
+const canApprove = computed(() => auth.hasPermission('pipeline:approve'))
+
+const deployForm = ref({
+  app_env_id: 0,
+  image_tag: '',
+  git_ref_type: 'tag' as 'tag' | 'branch',
+})
+
+const GIT_STEP_LABELS: Record<string, string> = {
+  prepare: '准备环境',
+  fetch: '拉取代码',
+  compile: '编译',
+  publish: '发布',
+  script: '执行脚本',
+}
+
+const GIT_STEPS_LEGACY = [
+  { key: 'prepare', label: '准备环境' },
+  { key: 'fetch', label: '拉取代码' },
+  { key: 'script', label: '执行脚本' },
+]
+
+const GIT_STEPS_SPLIT = [
+  { key: 'prepare', label: '准备环境' },
+  { key: 'fetch', label: '拉取代码' },
+  { key: 'compile', label: '编译' },
+  { key: 'publish', label: '发布' },
+]
+
+function displayBuildNumber(run: PipelineRun | null) {
+  if (!run) return '-'
+  return run.build_number ?? run.id
+}
+
+function gitStepOrder(run: PipelineRun | null) {
+  if (run?.current_step === 'script') return ['prepare', 'fetch', 'script']
+  return ['prepare', 'fetch', 'compile', 'publish']
+}
+
+function usesSplitScriptSteps(run: PipelineRun | null) {
+  if (!run || run.deploy_type !== 'git') return false
+  if (run.current_step === 'script') return false
+  return true
+}
+
+const STATUS_LABELS: Record<string, string> = {
+  pending_approval: '待审批',
+  pending: '等待中',
+  queued: '排队中',
+  running: '执行中',
+  success: '成功',
+  failed: '失败',
+  rejected: '已驳回',
+  rolled_back: '已回滚',
+}
+
+const STEP_LABELS: Record<string, string> = {
+  pull: '拉取镜像',
+  backup: '备份旧容器',
+  start: '启动新容器',
+  rollback: '回滚',
+}
+
+const STEPS = [
+  { key: 'pull', label: '拉取镜像' },
+  { key: 'backup', label: '备份旧容器' },
+  { key: 'start', label: '启动新容器' },
+  { key: 'rollback', label: '回滚' },
+]
+
+function detailSteps(run: PipelineRun | null) {
+  if (run?.deploy_type === 'git') return usesSplitScriptSteps(run) ? GIT_STEPS_SPLIT : GIT_STEPS_LEGACY
+  if (!run) return STEPS.slice(0, 3)
+  const showRollback =
+    run.current_step === 'rollback' || run.status === 'rolled_back' || run.status === 'failed'
+  return showRollback ? STEPS : STEPS.slice(0, 3)
+}
+
+function stepLabel(stepKey: string, run: PipelineRun | null) {
+  if (run?.deploy_type === 'git') return GIT_STEP_LABELS[stepKey] || stepKey
+  return STEP_LABELS[stepKey] || stepKey
+}
+
+const envOptions = computed(() => {
+  const opts: Array<{
+    label: string
+    value: number
+    deploy_type?: string
+    image_repo?: string
+    registry_id?: number | null
+    git_repo_url?: string | null
+    git_ref_mode?: 'tag' | 'branch' | 'both'
+    publish_target?: 'local' | 'remote'
+  }> = []
+  for (const app of apps.value) {
+    for (const env of app.envs || []) {
+      opts.push({
+        label: `${app.name} / ${env.env_name}`,
+        value: env.id,
+        deploy_type: env.deploy_type || 'docker',
+        image_repo: env.image_repo,
+        registry_id: env.registry_id,
+        git_repo_url: env.git_repo_url,
+        git_ref_mode: env.git_ref_mode || 'both',
+        publish_target: env.publish_target || 'remote',
+      })
+    }
+  }
+  return opts
+})
+
+const selectedDeployType = computed(() => {
+  if (activeEnvGroup.value?.deployType === 'git') return 'git'
+  const envId = deployForm.value.app_env_id || selectedEnvId.value
+  const opt = envOptions.value.find((e) => e.value === envId)
+  return opt?.deploy_type === 'git' ? 'git' : 'docker'
+})
+
+const activeGitRefMode = computed(() => {
+  if (activeEnvGroup.value?.deployType === 'git') {
+    const env = apps.value
+      .flatMap((a) => a.envs || [])
+      .find((e) => e.id === activeEnvGroup.value?.envId)
+    return env?.git_ref_mode || 'both'
+  }
+  return selectedEnv.value?.git_ref_mode || 'both'
+})
+
+const filteredGitRefs = computed(() =>
+  gitRefs.value.filter((item) => item.ref_type === deployForm.value.git_ref_type),
+)
+
+const selectedEnv = computed(() => envOptions.value.find((e) => e.value === deployForm.value.app_env_id))
+
+const gitRefMode = computed(() => activeGitRefMode.value || selectedEnv.value?.git_ref_mode || 'both')
+const showGitTagOption = computed(() => gitRefMode.value === 'both' || gitRefMode.value === 'tag')
+const showGitBranchOption = computed(() => gitRefMode.value === 'both' || gitRefMode.value === 'branch')
+
+const gitRefSelectLabel = computed(() => {
+  if (gitRefMode.value === 'tag') return 'Tag'
+  if (gitRefMode.value === 'branch') return '分支'
+  return deployForm.value.git_ref_type === 'branch' ? '分支' : 'Tag'
+})
+
+const selectedAppApprovalRequired = computed(() => {
+  const envId = deployForm.value.app_env_id
+  if (!envId) return false
+  for (const app of apps.value) {
+    if (app.envs?.some((env) => env.id === envId)) {
+      return !!app.approval_required
+    }
+  }
+  return false
+})
+
+interface EnvRunGroup {
+  envId: number
+  appId: number
+  appName: string
+  envName: string
+  label: string
+  approvalRequired: boolean
+  imageRepo?: string
+  registryId?: number | null
+  deployType: 'docker' | 'git'
+  gitRepoUrl?: string | null
+  runs: PipelineRun[]
+  runningCount: number
+  pendingApprovalCount: number
+  latestRun?: PipelineRun
+}
+
+const envRunGroups = computed<EnvRunGroup[]>(() => {
+  const groups: EnvRunGroup[] = []
+  for (const app of apps.value) {
+    for (const env of app.envs || []) {
+      const envRuns = runs.value
+        .filter((r) => r.app_env_id === env.id)
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+      groups.push({
+        envId: env.id,
+        appId: app.id,
+        appName: app.name,
+        envName: env.env_name,
+        label: `${app.name} / ${env.env_name}`,
+        approvalRequired: !!app.approval_required,
+        imageRepo: env.image_repo,
+        registryId: env.registry_id,
+        deployType: env.deploy_type === 'git' ? 'git' : 'docker',
+        gitRepoUrl: env.git_repo_url,
+        runs: envRuns,
+        runningCount: envRuns.filter((r) => ['pending', 'queued', 'running'].includes(r.status)).length,
+        pendingApprovalCount: envRuns.filter((r) => r.status === 'pending_approval').length,
+        latestRun: envRuns[0],
+      })
+    }
+  }
+  return groups
+})
+
+function envDisplayName(name: string) {
+  return envDefinitions.displayName(name)
+}
+
+interface EnvNameBucket {
+  envName: string
+  appCount: number
+  runningCount: number
+  pendingApprovalCount: number
+  latestStatus?: string
+}
+
+const envNameBuckets = computed<EnvNameBucket[]>(() => {
+  const map = new Map<string, EnvNameBucket>()
+  for (const group of envRunGroups.value) {
+    const bucket = map.get(group.envName) || {
+      envName: group.envName,
+      appCount: 0,
+      runningCount: 0,
+      pendingApprovalCount: 0,
+    }
+    bucket.appCount += 1
+    bucket.runningCount += group.runningCount
+    bucket.pendingApprovalCount += group.pendingApprovalCount
+    if (group.latestRun && !bucket.latestStatus) {
+      bucket.latestStatus = group.latestRun.status
+    }
+    map.set(group.envName, bucket)
+  }
+  return Array.from(map.values()).sort((a, b) => a.envName.localeCompare(b.envName))
+})
+
+const appsInSelectedEnv = computed(() => {
+  if (!selectedEnvName.value) return []
+  return envRunGroups.value.filter((g) => g.envName === selectedEnvName.value)
+})
+
+const envSelectOptions = computed(() =>
+  envNameBuckets.value.map((bucket) => ({
+    value: bucket.envName,
+    label: `${envDisplayName(bucket.envName)} (${bucket.envName})`,
+    appCount: bucket.appCount,
+    pendingApprovalCount: bucket.pendingApprovalCount,
+    runningCount: bucket.runningCount,
+  })),
+)
+
+const appSelectOptions = computed(() =>
+  appsInSelectedEnv.value.map((group) => ({
+    value: group.envId,
+    label: group.appName,
+    pendingApprovalCount: group.pendingApprovalCount,
+    runningCount: group.runningCount,
+    latestStatus: group.latestRun?.status,
+  })),
+)
+
+const activeEnvGroup = computed(() =>
+  envRunGroups.value.find((g) => g.envId === selectedEnvId.value) || null,
+)
+
+const activeDeployIsGit = computed(() => activeEnvGroup.value?.deployType === 'git')
+
+const filteredRuns = computed(() => activeEnvGroup.value?.runs || [])
+
+let ws: WebSocket | null = null
+let pollTimer: ReturnType<typeof setInterval> | null = null
+let wsConnectTimer: ReturnType<typeof setTimeout> | null = null
+let wsIntentionalClose = false
+
+function stepStatus(stepKey: string, run: PipelineRun | null) {
+  if (!run) return 'wait'
+  const order =
+    run.deploy_type === 'git'
+      ? gitStepOrder(run)
+      : ['pull', 'backup', 'start', 'rollback']
+  const cur = run.current_step || ''
+  const curIdx = order.indexOf(cur)
+  const idx = order.indexOf(stepKey)
+  if (idx < 0) return 'wait'
+
+  if (run.status === 'success') return 'success'
+  if (run.status === 'rolled_back') {
+    if (stepKey === 'rollback') return 'success'
+    return idx <= order.indexOf('start') ? 'success' : 'wait'
+  }
+
+  if (stepKey === 'rollback') {
+    if (cur !== 'rollback') return 'wait'
+    if (run.status === 'failed') return 'error'
+    if (run.status === 'running') return 'process'
+    return 'wait'
+  }
+
+  if (cur === 'rollback') {
+    return idx <= order.indexOf('start') ? 'success' : 'wait'
+  }
+
+  if (run.status === 'failed' && cur === stepKey) return 'error'
+  if (idx < curIdx) return 'success'
+  if (idx === curIdx && ['running', 'queued', 'pending'].includes(run.status)) return 'process'
+  return 'wait'
+}
+
+function canRollback(run: PipelineRun) {
+  if (run.deploy_type === 'git') return false
+  return run.status === 'success' || run.status === 'failed'
+}
+
+function canApproveRun(run: PipelineRun) {
+  return canApprove.value && run.status === 'pending_approval'
+}
+
+function isRunFinished(status: string) {
+  return ['success', 'failed', 'rolled_back', 'rejected'].includes(status)
+}
+
+function formatTime(value?: string) {
+  if (!value) return '-'
+  return value.replace('T', ' ').slice(0, 19)
+}
+
+function formatDuration(run: PipelineRun) {
+  if (!run.created_at) return '-'
+  const start = new Date(run.created_at).getTime()
+  const end = run.finished_at ? new Date(run.finished_at).getTime() : Date.now()
+  const sec = Math.max(0, Math.floor((end - start) / 1000))
+  if (sec < 60) return `${sec} 秒`
+  const min = Math.floor(sec / 60)
+  return `${min} 分 ${sec % 60} 秒`
+}
+
+function statusTag(status: string) {
+  const map: Record<string, string> = {
+    success: 'success',
+    failed: 'danger',
+    rejected: 'danger',
+    rolled_back: 'warning',
+    pending_approval: 'warning',
+    running: 'warning',
+    queued: 'info',
+    pending: 'info',
+  }
+  return map[status] || 'info'
+}
+
+async function scrollLogsToBottom() {
+  await nextTick()
+  const el = logBoxRef.value
+  if (el) el.scrollTop = el.scrollHeight
+}
+
+async function load() {
+  if (!projectStore.currentProjectId) return
+  loading.value = true
+  try {
+    const pid = projectStore.currentProjectId
+    const [runsRes, appsRes] = await Promise.all([pipelineApi.runs(pid), projectApi.appsWithEnvs(pid)])
+    runs.value = runsRes.data
+    apps.value = appsRes.data
+    if (!envRunGroups.value.length) {
+      selectedEnvName.value = null
+      selectedEnvId.value = null
+    } else {
+      if (!selectedEnvName.value || !envNameBuckets.value.some((b) => b.envName === selectedEnvName.value)) {
+        selectedEnvName.value = envNameBuckets.value[0]?.envName ?? null
+      }
+      const apps = appsInSelectedEnv.value
+      if (!selectedEnvId.value || !apps.some((g) => g.envId === selectedEnvId.value)) {
+        selectedEnvId.value = apps[0]?.envId ?? null
+      }
+    }
+  } finally {
+    loading.value = false
+  }
+}
+
+async function fetchRunDetail(runId: number) {
+  if (!projectStore.currentProjectId) return null
+  const { data } = await pipelineApi.getRun(projectStore.currentProjectId, runId)
+  return data
+}
+
+function onEnvChange(envName: string | null) {
+  if (!envName) {
+    selectedEnvId.value = null
+    return
+  }
+  selectedEnvName.value = envName
+  const apps = envRunGroups.value.filter((g) => g.envName === envName)
+  selectedEnvId.value = apps[0]?.envId ?? null
+}
+
+function onAppChange(envId: number | null) {
+  if (!envId) {
+    selectedEnvId.value = null
+    return
+  }
+  selectedEnvId.value = envId
+  const group = envRunGroups.value.find((g) => g.envId === envId)
+  if (group) selectedEnvName.value = group.envName
+}
+
+function openDeploy() {
+  if (!envOptions.value.length) {
+    ElMessage.warning('请先在「任务配置」中完成任务配置')
+    return
+  }
+  const envId = selectedEnvId.value || envOptions.value[0]?.value || 0
+  const env = envOptions.value.find((e) => e.value === envId)
+  const defaultRefType = env?.git_ref_mode === 'branch' ? 'branch' : 'tag'
+  deployForm.value = { app_env_id: envId, image_tag: '', git_ref_type: defaultRefType }
+  imageTags.value = []
+  gitRefs.value = []
+  tagsLoaded.value = false
+  deployVisible.value = true
+  if (env?.deploy_type === 'git') {
+    void loadGitRefs(envId)
+  } else if (env?.image_repo) {
+    void loadImageTags(env.image_repo, env.registry_id)
+  }
+}
+
+async function loadGitRefs(appEnvId: number) {
+  if (!projectStore.currentProjectId) return
+  tagsLoading.value = true
+  tagsLoaded.value = false
+  gitRefs.value = []
+  deployForm.value.image_tag = ''
+  try {
+    const { data } = await pipelineApi.gitRefs(projectStore.currentProjectId, appEnvId)
+    gitRefs.value = data.refs || []
+    const matched = gitRefs.value.filter((item) => item.ref_type === deployForm.value.git_ref_type)
+    if (matched.length) deployForm.value.image_tag = matched[0].name
+  } catch (e: any) {
+    gitRefs.value = []
+    ElMessage.error(e.response?.data?.detail || '无法获取 Git 引用列表')
+  } finally {
+    tagsLoading.value = false
+    tagsLoaded.value = true
+  }
+}
+
+async function loadImageTags(imageRepo: string, registryId?: number | null) {
+  tagsLoading.value = true
+  tagsLoaded.value = false
+  imageTags.value = []
+  deployForm.value.image_tag = ''
+  try {
+    const { data } = await pipelineApi.harborTags(imageRepo, registryId ?? undefined)
+    imageTags.value = data.tags || []
+    if (data.registry_id && selectedEnv.value) {
+      const envOpt = envOptions.value.find((e) => e.value === deployForm.value.app_env_id)
+      if (envOpt && !envOpt.registry_id) envOpt.registry_id = data.registry_id
+    }
+    if (imageTags.value.length) {
+      deployForm.value.image_tag = imageTags.value[0]
+    }
+  } catch (e: any) {
+    imageTags.value = []
+    ElMessage.error(e.response?.data?.detail || '无法获取镜像版本列表')
+  } finally {
+    tagsLoading.value = false
+    tagsLoaded.value = true
+  }
+}
+
+watch(
+  () => deployForm.value.app_env_id,
+  (id) => {
+    deployForm.value.image_tag = ''
+    const env = envOptions.value.find((e) => e.value === id)
+    if (env?.deploy_type === 'git') {
+      if (env.git_ref_mode === 'branch') deployForm.value.git_ref_type = 'branch'
+      else if (env.git_ref_mode === 'tag') deployForm.value.git_ref_type = 'tag'
+      void loadGitRefs(id)
+    } else if (env?.image_repo) {
+      void loadImageTags(env.image_repo, env.registry_id)
+    } else {
+      imageTags.value = []
+      gitRefs.value = []
+      tagsLoaded.value = false
+    }
+  },
+)
+
+watch(selectedEnvId, (envId) => {
+  if (!envId) return
+  deployForm.value.app_env_id = envId
+  const env = envOptions.value.find((e) => e.value === envId)
+  if (env?.deploy_type === 'git') {
+    if (env.git_ref_mode === 'branch') deployForm.value.git_ref_type = 'branch'
+    else if (env.git_ref_mode === 'tag') deployForm.value.git_ref_type = 'tag'
+  }
+})
+
+watch(
+  () => deployForm.value.git_ref_type,
+  () => {
+    deployForm.value.image_tag = ''
+    const matched = filteredGitRefs.value
+    if (matched.length) deployForm.value.image_tag = matched[0].name
+  },
+)
+
+function clearWsConnectTimer() {
+  if (wsConnectTimer) {
+    clearTimeout(wsConnectTimer)
+    wsConnectTimer = null
+  }
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+function startPolling(runId: number) {
+  stopPolling()
+  pollTimer = setInterval(async () => {
+    try {
+      const detail = await fetchRunDetail(runId)
+      if (!detail) return
+      activeRun.value = detail
+      liveLogs.value = detail.logs || ''
+      await scrollLogsToBottom()
+      if (isRunFinished(detail.status)) {
+        stopPolling()
+        await load()
+      }
+    } catch {
+      /* ignore transient poll errors */
+    }
+  }, 500)
+}
+
+function closeWs() {
+  wsIntentionalClose = true
+  clearWsConnectTimer()
+  if (ws) {
+    ws.close()
+    ws = null
+  }
+}
+
+function connectWs(run: PipelineRun) {
+  closeWs()
+  wsIntentionalClose = false
+  stopPolling()
+  if (!projectStore.currentProjectId) return
+
+  const runId = run.id
+  const url = pipelineWsUrl(projectStore.currentProjectId, runId)
+  ws = new WebSocket(url)
+
+  const fallbackToPolling = () => {
+    clearWsConnectTimer()
+    if (activeRun.value && isRunFinished(activeRun.value.status)) return
+    startPolling(runId)
+  }
+
+  wsConnectTimer = setTimeout(() => {
+    wsConnectTimer = null
+    if (ws?.readyState !== WebSocket.OPEN) fallbackToPolling()
+  }, 3000)
+
+  ws.onopen = () => {
+    clearWsConnectTimer()
+    stopPolling()
+  }
+
+  ws.onmessage = async (ev) => {
+    const msg = JSON.parse(ev.data)
+    if (msg.event === 'update') {
+      activeRun.value = { ...activeRun.value, ...msg.data } as PipelineRun
+      liveLogs.value = msg.data.logs || ''
+      await scrollLogsToBottom()
+      if (isRunFinished(msg.data.status)) {
+        await load()
+        closeWs()
+        stopPolling()
+      }
+    }
+  }
+
+  ws.onerror = () => fallbackToPolling()
+
+  ws.onclose = () => {
+    ws = null
+    clearWsConnectTimer()
+    if (wsIntentionalClose) return
+    if (activeRun.value && isRunFinished(activeRun.value.status)) return
+    fallbackToPolling()
+  }
+}
+
+async function triggerDeploy() {
+  if (!projectStore.currentProjectId || !deployForm.value.app_env_id) {
+    ElMessage.warning('请选择应用环境')
+    return
+  }
+  if (!deployForm.value.image_tag) {
+    ElMessage.warning(selectedDeployType.value === 'git' ? '请选择 Git Tag 或分支' : '请选择镜像版本')
+    return
+  }
+  if (selectedDeployType.value === 'git') {
+    if (!filteredGitRefs.value.some((item) => item.name === deployForm.value.image_tag)) {
+      ElMessage.warning('请选择有效的 Git Tag 或分支')
+      return
+    }
+  } else if (!imageTags.value.length) {
+    ElMessage.warning('未获取到可选版本，请确认镜像已推送后点击刷新')
+    return
+  }
+  deploying.value = true
+  try {
+    const payload =
+      selectedDeployType.value === 'git'
+        ? {
+            app_env_id: deployForm.value.app_env_id,
+            image_tag: deployForm.value.image_tag,
+            git_ref_type: deployForm.value.git_ref_type,
+          }
+        : deployForm.value
+    const { data } = await pipelineApi.trigger(projectStore.currentProjectId, payload)
+    deployVisible.value = false
+    activeRun.value = data
+    liveLogs.value = data.logs || '等待执行...'
+    logDrawerVisible.value = true
+    connectWs(data)
+    ElMessage.success(
+      data.status === 'pending_approval'
+        ? '已提交发布申请，验证码已通过 Webhook 发送'
+        : '发布任务已提交',
+    )
+    if (data.app_env_id) {
+      selectedEnvId.value = data.app_env_id
+      const group = envRunGroups.value.find((g) => g.envId === data.app_env_id)
+      if (group) selectedEnvName.value = group.envName
+    }
+    void load()
+    void scrollLogsToBottom()
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '发布失败')
+  } finally {
+    deploying.value = false
+  }
+}
+
+async function approveRun(run: PipelineRun) {
+  if (!projectStore.currentProjectId) return
+  try {
+    const { value } = await ElMessageBox.prompt('请输入 Webhook 收到的验证码', '验证码审批', {
+      confirmButtonText: '确认发布',
+      cancelButtonText: '取消',
+      inputPlaceholder: '6 位数字验证码',
+      inputPattern: /^\d{4,12}$/,
+      inputErrorMessage: '请输入有效验证码',
+    })
+    approving.value = true
+    const { data } = await pipelineApi.approve(projectStore.currentProjectId, run.id, {
+      verification_code: value.trim(),
+    })
+    activeRun.value = data
+    liveLogs.value = data.logs || ''
+    logDrawerVisible.value = true
+    connectWs(data)
+    ElMessage.success('验证码正确，发布任务已开始执行')
+    void load()
+  } catch (e: any) {
+    if (e !== 'cancel' && e?.action !== 'cancel') {
+      ElMessage.error(e.response?.data?.detail || '审批失败')
+    }
+  } finally {
+    approving.value = false
+  }
+}
+
+async function resendApprovalCode(run: PipelineRun) {
+  if (!projectStore.currentProjectId) return
+  approving.value = true
+  try {
+    const { data } = await pipelineApi.resendApprovalCode(projectStore.currentProjectId, run.id)
+    activeRun.value = data
+    liveLogs.value = data.logs || ''
+    ElMessage.success('验证码已重新发送')
+    void load()
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '重发失败')
+  } finally {
+    approving.value = false
+  }
+}
+
+async function rejectRun(run: PipelineRun) {
+  if (!projectStore.currentProjectId) return
+  try {
+    const { value } = await ElMessageBox.prompt('请填写驳回原因', '驳回发布', {
+      confirmButtonText: '驳回',
+      cancelButtonText: '取消',
+      inputPlaceholder: '驳回原因',
+      inputValidator: (v) => !!(v && v.trim()) || '请填写驳回原因',
+    })
+    approving.value = true
+    const { data } = await pipelineApi.reject(projectStore.currentProjectId, run.id, {
+      comment: value.trim(),
+    })
+    activeRun.value = data
+    liveLogs.value = data.logs || ''
+    logDrawerVisible.value = true
+    ElMessage.success('已驳回该发布申请')
+    void load()
+  } catch (e: any) {
+    if (e !== 'cancel' && e?.action !== 'cancel') {
+      ElMessage.error(e.response?.data?.detail || '驳回失败')
+    }
+  } finally {
+    approving.value = false
+  }
+}
+
+async function rollbackRun(run: PipelineRun) {
+  if (!projectStore.currentProjectId) return
+  try {
+    await ElMessageBox.confirm(
+      '将停止当前容器并恢复发布前备份的容器（*_backup）。确认回滚？',
+      '回滚确认',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  rollbacking.value = true
+  try {
+    const { data } = await pipelineApi.rollback(projectStore.currentProjectId, run.id)
+    activeRun.value = data
+    liveLogs.value = data.logs || ''
+    logDrawerVisible.value = true
+    connectWs(data)
+    ElMessage.success('回滚任务已提交')
+    void load()
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '回滚失败')
+  } finally {
+    rollbacking.value = false
+  }
+}
+
+async function viewRun(run: PipelineRun) {
+  logDrawerVisible.value = true
+  liveLogs.value = '加载中...'
+  try {
+    const detail = await fetchRunDetail(run.id)
+    if (detail) {
+      activeRun.value = detail
+      liveLogs.value = detail.logs || '暂无日志'
+      await scrollLogsToBottom()
+      if (detail.status === 'running' || detail.status === 'queued' || detail.status === 'pending' || detail.status === 'pending_approval') {
+        connectWs(detail)
+      } else {
+        closeWs()
+        stopPolling()
+      }
+    }
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '加载发布详情失败')
+    activeRun.value = run
+    liveLogs.value = run.logs || '暂无日志'
+  }
+}
+
+function goConfigApps() {
+  router.push('/projects/envs')
+}
+
+onMounted(() => {
+  void envDefinitions.load()
+  load()
+})
+watch(() => projectStore.currentProjectId, load)
+onUnmounted(() => {
+  closeWs()
+  stopPolling()
+  clearWsConnectTimer()
+})
+</script>
+
+<template>
+  <div class="pipeline-filters">
+    <span class="filter-label">环境</span>
+    <el-select
+      :model-value="selectedEnvName"
+      placeholder="选择环境"
+      style="width: 220px"
+      :disabled="!envSelectOptions.length"
+      clearable
+      @change="onEnvChange"
+    >
+      <el-option v-for="opt in envSelectOptions" :key="opt.value" :label="opt.label" :value="opt.value">
+        <div class="select-option-row">
+          <span>{{ opt.label }}</span>
+          <span class="select-option-meta">
+            {{ opt.appCount }} 应用
+            <el-tag v-if="opt.pendingApprovalCount" type="warning" size="small" effect="plain">待审批</el-tag>
+            <el-tag v-else-if="opt.runningCount" type="warning" size="small" effect="plain">执行中</el-tag>
+          </span>
+        </div>
+      </el-option>
+    </el-select>
+
+    <span class="filter-label">应用</span>
+    <el-select
+      :model-value="selectedEnvId"
+      placeholder="选择应用"
+      style="width: 240px"
+      :disabled="!selectedEnvName || !appSelectOptions.length"
+      clearable
+      @change="onAppChange"
+    >
+      <el-option v-for="opt in appSelectOptions" :key="opt.value" :label="opt.label" :value="opt.value">
+        <div class="select-option-row">
+          <span>{{ opt.label }}</span>
+          <span class="select-option-meta">
+            <el-tag v-if="opt.pendingApprovalCount" type="warning" size="small" effect="plain">待审批</el-tag>
+            <el-tag v-else-if="opt.runningCount" type="warning" size="small" effect="plain">执行中</el-tag>
+            <el-tag
+              v-else-if="opt.latestStatus"
+              :type="statusTag(opt.latestStatus)"
+              size="small"
+              effect="plain"
+            >
+              {{ STATUS_LABELS[opt.latestStatus] || opt.latestStatus }}
+            </el-tag>
+          </span>
+        </div>
+      </el-option>
+    </el-select>
+  </div>
+
+  <el-card v-loading="loading" class="main-card" shadow="never">
+    <div class="page-toolbar">
+      <div class="toolbar-left">
+        <template v-if="activeEnvGroup">
+          <div class="toolbar-title-block">
+            <h3 class="toolbar-title">{{ activeEnvGroup.appName }}</h3>
+            <p class="toolbar-sub">
+              {{ envDisplayName(activeEnvGroup.envName) }}
+              <span v-if="activeDeployIsGit && activeEnvGroup.gitRepoUrl" class="mono"> · {{ activeEnvGroup.gitRepoUrl }}</span>
+              <span v-else-if="activeEnvGroup.imageRepo" class="mono"> · {{ activeEnvGroup.imageRepo }}</span>
+            </p>
+          </div>
+          <el-tag v-if="activeDeployIsGit" type="success" size="small">Git</el-tag>
+          <el-tag v-else type="info" size="small">Docker</el-tag>
+          <el-tag v-if="activeEnvGroup.approvalRequired" type="warning" size="small">发布审批</el-tag>
+          <span v-if="activeEnvGroup.runningCount" class="running-hint">有任务执行中</span>
+        </template>
+        <span v-else-if="!loading" class="toolbar-placeholder">请选择环境和应用</span>
+      </div>
+      <el-button type="primary" :disabled="!activeEnvGroup" @click="openDeploy">
+        <el-icon class="btn-icon"><Promotion /></el-icon>
+        {{ activeDeployIsGit ? 'Build' : '触发发布' }}
+      </el-button>
+    </div>
+
+    <el-empty
+      v-if="!loading && !envRunGroups.length"
+      description="请先在「任务配置」中完成配置"
+    >
+      <el-button type="primary" @click="goConfigApps">去任务配置</el-button>
+    </el-empty>
+
+    <el-empty
+      v-else-if="!loading && activeEnvGroup && !filteredRuns.length"
+      description="该应用暂无发布记录"
+    >
+      <el-button type="primary" @click="openDeploy">立即发布</el-button>
+    </el-empty>
+
+    <el-table v-else-if="activeEnvGroup" :data="filteredRuns" stripe class="run-table">
+      <el-table-column label="#" width="56">
+        <template #default="{ row }">{{ row.build_number ?? row.id }}</template>
+      </el-table-column>
+      <el-table-column :label="activeDeployIsGit ? 'Git 引用' : '镜像版本'" min-width="200">
+        <template #default="{ row }">
+          <div v-if="row.deploy_type === 'git'" class="mono">
+            {{ row.git_ref_type || 'ref' }}:{{ row.image_tag }}
+          </div>
+          <div v-else class="mono">{{ row.image_repo || activeEnvGroup.imageRepo || '-' }}:{{ row.image_tag }}</div>
+        </template>
+      </el-table-column>
+      <el-table-column label="状态" width="90">
+        <template #default="{ row }">
+          <el-tag :type="statusTag(row.status)" size="small">
+            {{ STATUS_LABELS[row.status] || row.status }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="步骤" width="110">
+        <template #default="{ row }">
+          {{ stepLabel(row.current_step || '', row) || row.current_step || '-' }}
+        </template>
+      </el-table-column>
+      <el-table-column label="耗时" width="100">
+        <template #default="{ row }">{{ formatDuration(row) }}</template>
+      </el-table-column>
+      <el-table-column label="操作人" width="100" prop="triggered_by_username" />
+      <el-table-column label="开始时间" width="168">
+        <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="220" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="primary" @click="viewRun(row)">详情</el-button>
+          <el-button
+            v-if="canApproveRun(row)"
+            link
+            type="success"
+            :loading="approving && activeRun?.id === row.id"
+            @click="approveRun(row)"
+          >
+            验证码发布
+          </el-button>
+          <el-button
+            v-if="canApproveRun(row)"
+            link
+            type="danger"
+            :loading="approving && activeRun?.id === row.id"
+            @click="rejectRun(row)"
+          >
+            驳回
+          </el-button>
+          <el-button
+            v-if="canRollback(row)"
+            link
+            type="warning"
+            :loading="rollbacking && activeRun?.id === row.id"
+            @click="rollbackRun(row)"
+          >
+            回滚
+          </el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+  </el-card>
+
+  <el-dialog
+    v-model="deployVisible"
+    :title="selectedDeployType === 'git' ? 'Build with Parameters' : '触发容器发布'"
+    width="480px"
+    class="jenkins-deploy-dialog"
+  >
+    <el-alert
+      v-if="selectedAppApprovalRequired"
+      type="warning"
+      :closable="false"
+      title="该应用已启用发布审批，提交后将发送 Webhook 验证码"
+      style="margin-bottom: 16px"
+    />
+    <el-alert
+      v-if="!activeEnvGroup && !envOptions.length"
+      type="warning"
+      :closable="false"
+      title="当前目录下没有可发布的环境"
+      description="请先在「任务配置」中配置镜像路径，并在「密钥中心 → 仓库密钥」绑定仓库源与宿主机。"
+      style="margin-bottom: 16px"
+    />
+    <el-form v-else label-width="88px" class="jenkins-deploy-form">
+      <el-form-item v-if="activeEnvGroup" label="任务">
+        <div class="deploy-target">
+          <span class="deploy-target-env">{{ envDisplayName(activeEnvGroup.envName) }}</span>
+          <el-icon class="deploy-target-sep"><ArrowRight /></el-icon>
+          <span class="deploy-target-app">{{ activeEnvGroup.appName }}</span>
+        </div>
+      </el-form-item>
+      <el-form-item v-else label="应用环境" required>
+        <el-select v-model="deployForm.app_env_id" style="width: 100%">
+          <el-option v-for="e in envOptions" :key="e.value" :label="e.label" :value="e.value" />
+        </el-select>
+      </el-form-item>
+      <template v-if="selectedDeployType === 'git'">
+        <el-form-item v-if="gitRefMode === 'both'" label="类型">
+          <el-radio-group v-model="deployForm.git_ref_type" size="small">
+            <el-radio-button v-if="showGitTagOption" label="tag">Tag</el-radio-button>
+            <el-radio-button v-if="showGitBranchOption" label="branch">分支</el-radio-button>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item :label="gitRefSelectLabel" required class="jenkins-ref-item">
+          <el-select
+            v-model="deployForm.image_tag"
+            filterable
+            style="width: 100%"
+            :placeholder="`请选择 ${gitRefSelectLabel}`"
+            :loading="tagsLoading"
+            :disabled="tagsLoading || !filteredGitRefs.length"
+            :no-data-text="tagsLoading ? '加载中…' : '暂无可用引用'"
+          >
+            <el-option v-for="item in filteredGitRefs" :key="item.name" :label="item.name" :value="item.name" />
+          </el-select>
+          <el-button
+            link
+            type="primary"
+            :loading="tagsLoading"
+            :disabled="!deployForm.app_env_id"
+            @click="loadGitRefs(deployForm.app_env_id)"
+          >
+            刷新
+          </el-button>
+        </el-form-item>
+      </template>
+      <el-form-item v-else-if="selectedEnv?.image_repo" label="镜像路径">
+        <span class="mono">{{ selectedEnv.image_repo }}</span>
+      </el-form-item>
+      <template v-if="selectedDeployType !== 'git'">
+      <el-form-item label="镜像版本" required>
+        <div class="tag-row">
+          <el-select
+            v-model="deployForm.image_tag"
+            filterable
+            style="flex: 1"
+            placeholder="请选择镜像版本"
+            :loading="tagsLoading"
+            :disabled="tagsLoading || !imageTags.length"
+            no-data-text="暂无版本，请先推送镜像后刷新"
+          >
+            <el-option v-for="t in imageTags" :key="t" :label="t" :value="t" />
+          </el-select>
+          <el-button
+            :loading="tagsLoading"
+            :disabled="!selectedEnv?.image_repo"
+            @click="loadImageTags(selectedEnv!.image_repo!, selectedEnv?.registry_id)"
+          >
+            刷新
+          </el-button>
+        </div>
+        <div v-if="tagsLoaded && !imageTags.length" class="form-hint">
+          未获取到版本列表，请确认镜像路径正确且已 push 过镜像，然后点击刷新
+        </div>
+      </el-form-item>
+      </template>
+    </el-form>
+    <template #footer>
+      <div class="jenkins-dialog-footer">
+        <el-button @click="deployVisible = false">Cancel</el-button>
+        <el-button v-if="!activeEnvGroup && !envOptions.length" type="primary" @click="goConfigApps">去配置</el-button>
+        <el-button v-else type="success" :loading="deploying" @click="triggerDeploy">
+          <el-icon class="btn-icon"><Promotion /></el-icon>
+          {{ selectedAppApprovalRequired ? '提交申请' : 'Build' }}
+        </el-button>
+      </div>
+    </template>
+  </el-dialog>
+
+  <el-drawer v-model="logDrawerVisible" size="52%" class="pipeline-drawer">
+    <template #header>
+      <div class="drawer-header" v-if="activeRun">
+        <span class="drawer-title">发布详情</span>
+        <span class="drawer-run-id">#{{ displayBuildNumber(activeRun) }}</span>
+      </div>
+      <span v-else>发布详情</span>
+    </template>
+    <div v-if="activeRun" class="drawer-body">
+      <div class="run-summary">
+        <div class="run-summary-top">
+          <div>
+            <div class="run-app-name">{{ activeRun.app_name }} / {{ activeRun.env_name }}</div>
+            <div class="run-image mono">
+              <template v-if="activeRun.deploy_type === 'git'">
+                {{ activeRun.git_ref_type || 'git' }}:{{ activeRun.image_tag }}
+                <span class="build-id"> · #{{ displayBuildNumber(activeRun) }}</span>
+              </template>
+              <template v-else>{{ activeRun.image_repo }}:{{ activeRun.image_tag }}</template>
+            </div>
+          </div>
+          <el-tag :type="statusTag(activeRun.status)" effect="light" round>
+            {{ STATUS_LABELS[activeRun.status] || activeRun.status }}
+          </el-tag>
+        </div>
+        <div class="run-summary-meta">
+          <div class="meta-item">
+            <span class="meta-label">当前步骤</span>
+            <span class="meta-value">
+              {{
+                activeRun.status === 'pending_approval'
+                  ? '待审批'
+                  : stepLabel(activeRun.current_step || '', activeRun) || activeRun.current_step || '准备中'
+              }}
+            </span>
+          </div>
+          <div v-if="activeRun.deploy_type === 'git'" class="meta-item">
+            <span class="meta-label">Build</span>
+            <span class="meta-value mono">#{{ displayBuildNumber(activeRun) }}</span>
+          </div>
+          <div v-if="activeRun.deploy_type === 'git' && activeRun.publish_target" class="meta-item">
+            <span class="meta-label">发布目标</span>
+            <span class="meta-value">{{ activeRun.publish_target === 'local' ? '本机' : '远程' }}</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">耗时</span>
+            <span class="meta-value">{{ formatDuration(activeRun) }}</span>
+          </div>
+          <div v-if="activeRun.triggered_by_username" class="meta-item">
+            <span class="meta-label">操作人</span>
+            <span class="meta-value">{{ activeRun.triggered_by_username }}</span>
+          </div>
+          <div v-if="activeRun.created_at" class="meta-item">
+            <span class="meta-label">开始时间</span>
+            <span class="meta-value">{{ formatTime(activeRun.created_at) }}</span>
+          </div>
+          <div v-if="activeRun.approved_by_username" class="meta-item">
+            <span class="meta-label">审批人</span>
+            <span class="meta-value">{{ activeRun.approved_by_username }}</span>
+          </div>
+          <div v-if="activeRun.approved_at" class="meta-item">
+            <span class="meta-label">审批时间</span>
+            <span class="meta-value">{{ formatTime(activeRun.approved_at) }}</span>
+          </div>
+        </div>
+        <div v-if="activeRun.approval_comment" class="approval-comment">
+          审批备注：{{ activeRun.approval_comment }}
+        </div>
+        <div v-if="canApproveRun(activeRun)" class="run-summary-actions approval-actions">
+          <el-button type="success" :loading="approving" @click="approveRun(activeRun)">输入验证码发布</el-button>
+          <el-button plain :loading="approving" @click="resendApprovalCode(activeRun)">重发验证码</el-button>
+          <el-button type="danger" plain :loading="approving" @click="rejectRun(activeRun)">驳回</el-button>
+        </div>
+        <div v-else-if="canRollback(activeRun)" class="run-summary-actions">
+          <el-button type="warning" plain :loading="rollbacking" @click="rollbackRun(activeRun)">
+            回滚到上一版
+          </el-button>
+        </div>
+      </div>
+
+      <div v-if="activeRun.status === 'pending_approval'" class="approval-pending-banner">
+        验证码已通过 Webhook 发送，审批人在平台输入正确验证码后即可开始发布
+      </div>
+
+      <div v-if="activeRun.status !== 'pending_approval' && activeRun.status !== 'rejected'" class="step-bar">
+        <div
+          v-for="(s, idx) in detailSteps(activeRun)"
+          :key="s.key"
+          class="step-bar-item"
+          :class="[`is-${stepStatus(s.key, activeRun)}`, { 'is-last': idx === detailSteps(activeRun).length - 1 }]"
+        >
+          <div class="step-bar-track">
+            <div v-if="idx > 0" class="step-bar-line step-bar-line--left" />
+            <div class="step-bar-dot">
+              <span v-if="stepStatus(s.key, activeRun) === 'success'">✓</span>
+              <span v-else-if="stepStatus(s.key, activeRun) === 'error'">!</span>
+              <span v-else-if="stepStatus(s.key, activeRun) === 'process'" class="step-dot-pulse" />
+              <span v-else>{{ idx + 1 }}</span>
+            </div>
+            <div v-if="idx < detailSteps(activeRun).length - 1" class="step-bar-line step-bar-line--right" />
+          </div>
+          <span class="step-bar-label">{{ s.label }}</span>
+        </div>
+      </div>
+
+      <div class="log-section">
+        <div class="log-section-header">执行日志</div>
+        <pre ref="logBoxRef" class="log-box">{{ liveLogs || '等待日志...' }}</pre>
+      </div>
+    </div>
+  </el-drawer>
+</template>
+
+<style scoped>
+.pipeline-filters {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid var(--el-border-color-lighter);
+}
+.filter-label {
+  font-size: 13px;
+  color: var(--op-text-secondary, var(--el-text-color-secondary));
+  white-space: nowrap;
+}
+.select-option-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+.select-option-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.main-card {
+  border-radius: 10px;
+  border: 1px solid var(--el-border-color-lighter);
+}
+.main-card :deep(.el-card__body) {
+  padding: 16px;
+}
+.page-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.toolbar-title-block {
+  min-width: 0;
+}
+.toolbar-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.toolbar-sub {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+.toolbar-placeholder {
+  font-size: 14px;
+  color: var(--el-text-color-secondary);
+}
+.btn-icon {
+  margin-right: 4px;
+}
+.deploy-target {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.deploy-target-env {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular);
+}
+.deploy-target-app {
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.deploy-target-sep {
+  color: var(--el-text-color-placeholder);
+}
+.running-hint {
+  font-size: 13px;
+  color: var(--el-color-warning);
+}
+.mono {
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+  word-break: break-all;
+}
+.sub-line {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.jenkins-deploy-form :deep(.el-form-item) {
+  margin-bottom: 18px;
+}
+.jenkins-ref-item :deep(.el-form-item__content) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.jenkins-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.build-id {
+  color: var(--el-text-color-secondary);
+}
+.form-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.tag-row {
+  display: flex;
+  gap: 8px;
+  width: 100%;
+}
+.run-table :deep(.el-table__header th) {
+  background: #f8fafc;
+}
+.pipeline-drawer :deep(.el-drawer__body) {
+  padding: 0 20px 20px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.drawer-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.drawer-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+.drawer-run-id {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+  font-family: ui-monospace, monospace;
+}
+.drawer-body {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 16px;
+}
+.run-summary {
+  padding: 16px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #f8fafc 0%, #fff 100%);
+}
+.run-summary-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.run-app-name {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+.run-image {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+.run-summary-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 12px 16px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--el-border-color-lighter);
+}
+.meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.meta-label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.meta-value {
+  font-size: 14px;
+  color: var(--el-text-color-primary);
+}
+.run-summary-actions {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px dashed var(--el-border-color-lighter);
+}
+.approval-actions {
+  display: flex;
+  gap: 10px;
+}
+.approval-comment {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  font-size: 13px;
+  color: #92400e;
+}
+.approval-pending-banner {
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #b45309;
+  font-size: 13px;
+}
+.step-bar {
+  display: flex;
+  align-items: flex-start;
+  padding: 14px 8px;
+  border-radius: 10px;
+  background: #f8fafc;
+  border: 1px solid var(--el-border-color-lighter);
+}
+.step-bar-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+.step-bar-track {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 28px;
+}
+.step-bar-line {
+  flex: 1;
+  height: 2px;
+  background: #dcdfe6;
+}
+.step-bar-item.is-success .step-bar-line {
+  background: var(--el-color-success);
+}
+.step-bar-item.is-process .step-bar-line--left {
+  background: var(--el-color-success);
+}
+.step-bar-dot {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  background: #fff;
+  border: 2px solid #dcdfe6;
+  color: var(--el-text-color-secondary);
+  z-index: 1;
+}
+.step-bar-item.is-success .step-bar-dot {
+  border-color: var(--el-color-success);
+  background: var(--el-color-success);
+  color: #fff;
+}
+.step-bar-item.is-process .step-bar-dot {
+  border-color: var(--el-color-warning);
+  background: #fff;
+  color: var(--el-color-warning);
+}
+.step-bar-item.is-error .step-bar-dot {
+  border-color: var(--el-color-danger);
+  background: var(--el-color-danger);
+  color: #fff;
+}
+.step-dot-pulse {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--el-color-warning);
+  animation: step-pulse 1.2s ease-in-out infinite;
+}
+@keyframes step-pulse {
+  0%, 100% { transform: scale(0.85); opacity: 0.6; }
+  50% { transform: scale(1.1); opacity: 1; }
+}
+.step-bar-label {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  text-align: center;
+  white-space: nowrap;
+}
+.step-bar-item.is-success .step-bar-label {
+  color: var(--el-color-success);
+  font-weight: 500;
+}
+.step-bar-item.is-process .step-bar-label {
+  color: var(--el-color-warning);
+  font-weight: 600;
+}
+.step-bar-item.is-error .step-bar-label {
+  color: var(--el-color-danger);
+  font-weight: 500;
+}
+.log-section {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.log-section-header {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+  margin-bottom: 8px;
+}
+.log-box {
+  flex: 1;
+  min-height: 200px;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  padding: 12px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  margin: 0;
+}
+</style>

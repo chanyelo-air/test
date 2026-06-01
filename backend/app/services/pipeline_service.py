@@ -1,0 +1,502 @@
+import re
+import shlex
+from collections.abc import Callable
+from datetime import datetime, timezone
+
+from sqlalchemy.orm import Session
+
+from app.models import App, AppEnv, Host, ImageRegistry, PipelineRun
+from app.services.app_env_service import resolve_env_hosts
+from app.services.git_service import mask_repo_url, resolve_authenticated_repo_url
+from app.services.build_runner_service import (
+    build_script_context,
+    detect_platform,
+    git_sync_local,
+    parse_script_sections,
+    render_script,
+    resolve_git_workspace,
+    run_build_script,
+    script_env,
+)
+from app.services.registry_service import RegistryServiceError, registry_service
+from app.services.ssh_tunnel import run_remote_command
+
+PipelineCallback = Callable[[str, dict], None]
+
+DOCKER_STEPS = ["pull", "backup", "start", "rollback"]
+GIT_STEPS = ["prepare", "fetch", "script"]
+
+
+def _deploy_type(env: AppEnv) -> str:
+    return (getattr(env, "deploy_type", None) or "docker").strip().lower()
+
+
+def _publish_target(env: AppEnv) -> str:
+    return (getattr(env, "publish_target", None) or "remote").strip().lower()
+
+
+def _build_port_args(env: AppEnv) -> str:
+    mappings: list[str] = []
+    if env.port_mappings and env.port_mappings.strip():
+        for part in re.split(r"[\s,;]+", env.port_mappings.strip()):
+            part = part.strip()
+            if not part:
+                continue
+            if ":" in part:
+                mappings.append(f"-p {part}")
+            else:
+                mappings.append(f"-p {part}:{part}")
+    elif env.container_port:
+        mappings.append(f"-p {env.container_port}:{env.container_port}")
+    return " ".join(mappings)
+
+
+def _build_network_args(env: AppEnv) -> str:
+    mode = (env.network_mode or "").strip()
+    if not mode or mode == "bridge":
+        return ""
+    return f"--network {shlex.quote(mode)}"
+
+
+def _build_run_options(env: AppEnv) -> str:
+    parts = [
+        _build_port_args(env),
+        _build_network_args(env),
+        " ".join(f"-e {k}={v}" for k, v in (env.env_vars or {}).items()),
+        " ".join(f"-v {v.get('source')}:{v.get('target')}" for v in (env.volumes or [])),
+        (env.container_args or "").strip(),
+    ]
+    return " ".join(p for p in parts if p)
+
+
+def _format_build_id(run: PipelineRun) -> str:
+    if getattr(run, "build_number", None):
+        return str(run.build_number)
+    legacy = (getattr(run, "build_id", None) or "").strip()
+    return legacy or str(run.id)
+
+
+def _format_remote_hosts(hosts: list[Host]) -> str:
+    return ",".join(f"{h.name}:{h.hostname}:{h.port}" for h in hosts)
+
+
+class PipelineService:
+    def _resolve_run_context(
+        self, db: Session, run: PipelineRun
+    ) -> tuple[App, AppEnv, list[Host], ImageRegistry | None, str] | None:
+        app = db.query(App).filter(App.id == run.app_id).first()
+        env = db.query(AppEnv).filter(AppEnv.id == run.app_env_id).first()
+        if not app or not env:
+            return None
+
+        reg = (
+            db.query(ImageRegistry).filter(ImageRegistry.id == env.registry_id).first()
+            if env.registry_id
+            else None
+        )
+        if _deploy_type(env) == "docker":
+            if env.image_repo:
+                if not reg and not registry_service._image_repo_has_registry_host(env.image_repo):
+                    return None
+                image = registry_service.docker_image_ref(reg, env.image_repo, run.image_tag)
+            else:
+                image = run.image_tag
+        else:
+            image = run.image_tag
+
+        if _deploy_type(env) == "git" and _publish_target(env) == "local":
+            return app, env, [], reg, image
+
+        hosts = resolve_env_hosts(db, env)
+        if not hosts:
+            return None
+        return app, env, hosts, reg, image
+
+    def run_pipeline(
+        self,
+        db: Session,
+        run: PipelineRun,
+        on_event: PipelineCallback | None = None,
+    ) -> PipelineRun:
+        app = db.query(App).filter(App.id == run.app_id).first()
+        env = db.query(AppEnv).filter(AppEnv.id == run.app_env_id).first()
+        if not app or not env:
+            return self._fail(db, run, "应用或环境不存在", on_event)
+
+        if _deploy_type(env) == "git":
+            return self._run_git_pipeline(db, run, app, env, on_event)
+
+        ctx = self._resolve_run_context(db, run)
+        if not ctx:
+            if env.image_repo and not env.registry_id:
+                if not registry_service._image_repo_has_registry_host(env.image_repo):
+                    return self._fail(
+                        db,
+                        run,
+                        "环境未配置镜像仓库，镜像地址缺少仓库域名（将误拉取 Docker Hub）",
+                        on_event,
+                    )
+            return self._fail(db, run, "环境未绑定任何宿主机", on_event)
+
+        _app, _env, hosts, reg, image = ctx
+        return self._run_docker_pipeline(db, run, app, env, hosts, reg, image, on_event)
+
+    def _run_docker_pipeline(
+        self,
+        db: Session,
+        run: PipelineRun,
+        app: App,
+        env: AppEnv,
+        hosts: list[Host],
+        reg: ImageRegistry | None,
+        image: str,
+        on_event: PipelineCallback | None,
+    ) -> PipelineRun:
+        run_options = _build_run_options(env)
+        try:
+            self._set_step(db, run, "pull", on_event)
+            for host in hosts:
+                if reg:
+                    try:
+                        login_cmd = registry_service.docker_login_command(reg)
+                    except RegistryServiceError as exc:
+                        raise RuntimeError(str(exc)) from exc
+                    code, out, err = run_remote_command(db, host, login_cmd)
+                    self._append_log(db, run, f"[{host.name}] docker login:\n{out}{err}", on_event)
+                    if code != 0:
+                        raise RuntimeError(f"Docker login failed on {host.name}: {err}")
+                code, out, err = run_remote_command(db, host, f"docker pull {image}")
+                self._append_log(db, run, f"[{host.name}] pull {image}:\n{out}{err}", on_event)
+                if code != 0:
+                    raise RuntimeError(f"Pull failed on {host.name}: {err}")
+
+            self._set_step(db, run, "backup", on_event)
+            for host in hosts:
+                backup_cmd = (
+                    f"docker ps -a --format '{{{{.Names}}}}' | grep -x '{app.name}' && "
+                    f"docker stop -t 10 {app.name} || true; "
+                    f"docker ps -a --format '{{{{.Names}}}}' | grep -x '{app.name}' && "
+                    f"docker rename {app.name} {app.name}_backup || true"
+                )
+                _, out, err = run_remote_command(db, host, backup_cmd)
+                self._append_log(db, run, f"[{host.name}] backup:\n{out}{err}", on_event)
+
+            self._set_step(db, run, "start", on_event)
+            for host in hosts:
+                start_cmd = (
+                    f"docker rm -f {app.name} 2>/dev/null || true; "
+                    f"docker run -d --name {app.name} {run_options} {image}"
+                )
+                code, out, err = run_remote_command(db, host, start_cmd)
+                self._append_log(db, run, f"[{host.name}] start:\n{out}{err}", on_event)
+                if code != 0:
+                    raise RuntimeError(f"Start failed on {host.name}: {err}")
+
+            run.status = "success"
+            run.current_step = "start"
+            run.finished_at = datetime.now(timezone.utc)
+            db.commit()
+            self._append_log(
+                db,
+                run,
+                "发布完成。旧容器已保留为 *_backup，可手动回滚；确认无误后下次发布会自动替换。",
+                on_event,
+            )
+            self._emit(on_event, "finished", self._snapshot(run))
+            return run
+        except Exception as exc:
+            self._append_log(db, run, f"ERROR: {exc}", on_event)
+            self._rollback(db, run, app.name, hosts, on_event)
+            run.status = "failed"
+            run.finished_at = datetime.now(timezone.utc)
+            db.commit()
+            self._emit(on_event, "finished", self._snapshot(run))
+            return run
+
+    def _run_git_pipeline(
+        self,
+        db: Session,
+        run: PipelineRun,
+        app: App,
+        env: AppEnv,
+        on_event: PipelineCallback | None,
+    ) -> PipelineRun:
+        repo_url = (env.git_repo_url or "").strip()
+        ref = (run.image_tag or "").strip()
+        ref_type = (run.git_ref_type or "branch").strip().lower()
+        publish_target = _publish_target(env)
+        auth_repo_url = resolve_authenticated_repo_url(db, repo_url, getattr(env, "git_credential_id", None))
+        safe_repo_url = mask_repo_url(auth_repo_url)
+
+        if not repo_url:
+            return self._fail(db, run, "Git 任务未配置仓库地址", on_event)
+        if not ref:
+            return self._fail(db, run, "未指定 Git Tag 或分支", on_event)
+        if ref_type not in ("tag", "branch"):
+            return self._fail(db, run, "Git 引用类型无效", on_event)
+
+        build_id = _format_build_id(run)
+        if not run.build_id:
+            run.build_id = build_id
+        build_number = str(getattr(run, "build_number", None) or build_id)
+        run.publish_target = publish_target
+        db.commit()
+
+        hosts: list[Host] = []
+        if publish_target == "remote":
+            hosts = resolve_env_hosts(db, env)
+            if not hosts:
+                return self._fail(db, run, "远程发布需绑定 CMDB 子目录或宿主机", on_event)
+
+        local_workdir = resolve_git_workspace(env.git_workdir, app.name, build_id)
+        remote_hosts = _format_remote_hosts(hosts)
+
+        ctx_map = build_script_context(
+            build_id=build_id,
+            build_number=build_number,
+            app_name=app.name,
+            env_name=env.env_name,
+            ref=ref,
+            ref_type=ref_type,
+            workdir=str(local_workdir),
+            repo_url=repo_url,
+            publish_target=publish_target,
+            remote_hosts=remote_hosts,
+        )
+        ctx_map["{repo_url}"] = repo_url
+        env_vars = script_env(ctx_map)
+
+        if env.registry_id:
+            reg = db.query(ImageRegistry).filter(ImageRegistry.id == env.registry_id).first()
+            if reg:
+                try:
+                    ctx_map.update(registry_service.script_context_placeholders(reg))
+                    env_vars.update(registry_service.script_env_vars(reg))
+                except RegistryServiceError as exc:
+                    return self._fail(db, run, str(exc), on_event)
+
+        try:
+            log_line = self._line_logger(db, run, on_event)
+            ws_label = app.name
+
+            self._set_step(db, run, "prepare", on_event)
+            plat = detect_platform()
+            self._append_log_line(db, run, f"Running on workspace: {local_workdir}", on_event)
+            self._append_log_line(db, run, f"Building on {plat['os']} / {plat['arch']}", on_event)
+            if getattr(env, "git_credential_id", None):
+                self._append_log_line(db, run, f"Git repository: {safe_repo_url} (credential attached)", on_event)
+            if env.registry_id and env_vars.get("REGISTRY_HOST"):
+                self._append_log_line(db, run, f"Registry: {env_vars['REGISTRY_HOST']}", on_event)
+            merged_env = env_vars
+
+            self._set_step(db, run, "fetch", on_event)
+            self._append_log_line(db, run, f"Checking out {ref_type} {ref}", on_event)
+            code, out, err = git_sync_local(
+                auth_repo_url,
+                local_workdir,
+                ref,
+                ref_type,
+                on_line=log_line,
+                log_repo_url=safe_repo_url,
+            )
+            if code != 0:
+                raise RuntimeError(f"Git 同步失败: {err or out}")
+
+            script = (getattr(env, "build_script", None) or "").strip()
+            if not script:
+                raise RuntimeError("未配置脚本")
+            rendered = render_script(script, ctx_map)
+            sections = parse_script_sections(rendered)
+            if not sections:
+                raise RuntimeError("脚本内容为空")
+
+            executed_any = False
+            for step_key, label, body in sections:
+                body = body.strip()
+                if not body:
+                    self._append_log_line(db, run, f"WARNING: [{label}] 无命令，已跳过", on_event)
+                    continue
+                executed_any = True
+                self._set_step(db, run, step_key, on_event)
+                self._append_log_line(db, run, f"========== [{label}] ==========", on_event)
+                code, out, err = run_build_script(
+                    body,
+                    cwd=local_workdir,
+                    env=merged_env,
+                    on_line=log_line,
+                    workspace_label=ws_label,
+                )
+                if code == 0:
+                    self._append_log_line(db, run, f"Finished: [{label}] SUCCESS", on_event)
+                else:
+                    self._append_log_line(db, run, f"Finished: [{label}] FAILURE (exit {code})", on_event)
+                    detail = (err or out or "无输出").strip()
+                    raise RuntimeError(f"{label}失败 (exit {code}): {detail}")
+
+            if not executed_any:
+                raise RuntimeError("脚本未包含可执行命令，请检查 #编译 / #发布 分段内容")
+
+            run.status = "success"
+            run.current_step = sections[-1][0]
+            run.finished_at = datetime.now(timezone.utc)
+            db.commit()
+            self._append_log(db, run, f"Git 任务完成 · Build #{build_number}", on_event)
+            self._emit(on_event, "finished", self._snapshot(run))
+            return run
+        except Exception as exc:
+            self._append_log(db, run, f"ERROR: {exc}", on_event)
+            run.status = "failed"
+            run.finished_at = datetime.now(timezone.utc)
+            db.commit()
+            self._emit(on_event, "finished", self._snapshot(run))
+            return run
+
+    def manual_rollback(
+        self,
+        db: Session,
+        run: PipelineRun,
+        on_event: PipelineCallback | None = None,
+    ) -> PipelineRun:
+        if (getattr(run, "deploy_type", None) or "docker") == "git":
+            return self._fail(db, run, "Git 发布暂不支持自动回滚，请重新发布上一版本", on_event)
+        ctx = self._resolve_run_context(db, run)
+        if not ctx:
+            return self._fail(db, run, "应用或环境不存在，无法回滚", on_event)
+        app, _env, hosts, _, _image = ctx
+        self._append_log(db, run, "手动回滚开始", on_event)
+        self._rollback(db, run, app.name, hosts, on_event)
+        run.status = "rolled_back"
+        run.finished_at = datetime.now(timezone.utc)
+        db.commit()
+        self._append_log(db, run, "手动回滚完成", on_event)
+        self._emit(on_event, "finished", self._snapshot(run))
+        return run
+
+    def _rollback(
+        self,
+        db: Session,
+        run: PipelineRun,
+        app_name: str,
+        hosts: list[Host],
+        on_event: PipelineCallback | None,
+    ) -> None:
+        self._set_step(db, run, "rollback", on_event)
+        for host in hosts:
+            run_remote_command(db, host, f"docker rm -f {app_name} 2>/dev/null || true")
+            _, out, err = run_remote_command(
+                db,
+                host,
+                f"docker ps -a --format '{{{{.Names}}}}' | grep -x '{app_name}_backup' && "
+                f"docker rename {app_name}_backup {app_name} && docker start {app_name} || true",
+            )
+            self._append_log(db, run, f"[{host.name}] rollback:\n{out}{err}", on_event)
+
+    def _fail(self, db: Session, run: PipelineRun, msg: str, on_event: PipelineCallback | None) -> PipelineRun:
+        run.status = "failed"
+        run.logs = (run.logs or "") + f"\n{msg}"
+        run.finished_at = datetime.now(timezone.utc)
+        db.commit()
+        self._emit(on_event, "finished", self._snapshot(run))
+        return run
+
+    def _set_step(self, db: Session, run: PipelineRun, step: str, on_event: PipelineCallback | None) -> None:
+        run.status = "running"
+        run.current_step = step
+        db.commit()
+        self._emit(on_event, "step", {"current_step": step, "status": run.status})
+
+    def _append_log(self, db: Session, run: PipelineRun, text: str, on_event: PipelineCallback | None) -> None:
+        run.logs = (run.logs or "") + f"\n{text}"
+        db.commit()
+        self._emit(on_event, "log", {"logs": run.logs})
+
+    def _append_log_line(self, db: Session, run: PipelineRun, line: str, on_event: PipelineCallback | None) -> None:
+        if not line:
+            return
+        if run.logs:
+            run.logs += "\n" + line
+        else:
+            run.logs = line
+        db.commit()
+        self._emit(on_event, "log", {"logs": run.logs})
+
+    def _line_logger(self, db: Session, run: PipelineRun, on_event: PipelineCallback | None):
+        def log_line(line: str) -> None:
+            self._append_log_line(db, run, line, on_event)
+        return log_line
+
+    def _snapshot(self, run: PipelineRun) -> dict:
+        return {
+            "id": run.id,
+            "status": run.status,
+            "current_step": run.current_step,
+            "logs": run.logs or "",
+            "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+            "build_id": getattr(run, "build_id", None),
+            "build_number": getattr(run, "build_number", None),
+        }
+
+    def _emit(self, on_event: PipelineCallback | None, event: str, data: dict) -> None:
+        if on_event:
+            on_event(event, data)
+
+
+_ACTIVE_RUN_STATUSES = ("pending", "running", "queued", "pending_approval")
+
+
+def get_pipeline_run_retention_limit(db: Session) -> int:
+    from app.services.system_settings_service import get_cached
+
+    try:
+        limit = int(get_cached("pipeline_run_retention", db) or 0)
+    except (TypeError, ValueError):
+        limit = 0
+    return max(0, limit)
+
+
+def prune_pipeline_runs(db: Session, app_env_id: int) -> int:
+    """每个任务环境保留最近 N 条发布记录，超出则删除最早且已结束的历史。"""
+    limit = get_pipeline_run_retention_limit(db)
+    if limit <= 0:
+        return 0
+
+    total = db.query(PipelineRun).filter(PipelineRun.app_env_id == app_env_id).count()
+    excess = total - limit
+    if excess <= 0:
+        return 0
+
+    to_delete = [
+        row.id
+        for row in (
+            db.query(PipelineRun.id)
+            .filter(
+                PipelineRun.app_env_id == app_env_id,
+                ~PipelineRun.status.in_(_ACTIVE_RUN_STATUSES),
+            )
+            .order_by(PipelineRun.id.asc())
+            .limit(excess)
+            .all()
+        )
+    ]
+    if not to_delete:
+        return 0
+
+    db.query(PipelineRun).filter(PipelineRun.id.in_(to_delete)).delete(synchronize_session=False)
+    return len(to_delete)
+
+
+def prune_all_pipeline_runs(db: Session) -> int:
+    """按全局保留条数清理所有任务环境的发布记录。"""
+    if get_pipeline_run_retention_limit(db) <= 0:
+        return 0
+    env_ids = [
+        row[0]
+        for row in db.query(PipelineRun.app_env_id).distinct().all()
+    ]
+    deleted = 0
+    for env_id in env_ids:
+        deleted += prune_pipeline_runs(db, env_id)
+    return deleted
+
+
+pipeline_service = PipelineService()

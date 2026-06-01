@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opsplatform-commercial"
+version = "1.0.0"
+description = "OpsPlatform 商业版闭源扩展包（License 校验 + 企业功能）"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "cryptography>=44.0.0",
+    "fastapi>=0.115.0",
+    "sqlalchemy>=2.0.0",
+    "ldap3>=2.9.0",
+    "httpx>=0.28.0",
+]
+
+[project.entry-points."opsplatform.plugins"]
+commercial = "opsplatform_commercial.plugin:CommercialPlugin"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["opsplatform_commercial*"]
+
+[tool.setuptools.package-data]
+opsplatform_commercial = ["license_public.pem"]

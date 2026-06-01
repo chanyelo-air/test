@@ -1,0 +1,852 @@
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Token(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+class TokenPayload(BaseModel):
+    sub: str
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+    auth_type: str = Field(default="local", pattern="^(local|ldap)$")
+
+
+class UserBase(BaseModel):
+    username: str
+    email: str | None = None
+    display_name: str | None = None
+    is_active: bool = True
+
+
+class UserCreate(UserBase):
+    password: str = Field(min_length=6)
+    role_ids: list[int] = []
+
+
+class UserUpdate(BaseModel):
+    email: str | None = None
+    display_name: str | None = None
+    is_active: bool | None = None
+    password: str | None = Field(default=None, min_length=6)
+    role_ids: list[int] | None = None
+
+
+class UserOut(UserBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    auth_source: str
+    is_superuser: bool
+    roles: list["RoleOut"] = []
+    permissions: list[str] = []
+    created_at: datetime
+
+
+class RoleBase(BaseModel):
+    name: str
+    description: str | None = None
+
+
+class RoleCreate(RoleBase):
+    permission_ids: list[int] = []
+
+
+class RoleUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    permission_ids: list[int] | None = None
+
+
+class RoleOut(RoleBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    permissions: list["PermissionOut"] = []
+
+
+class PermissionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    name: str
+    module: str
+    description: str | None = None
+
+
+class MenuItem(BaseModel):
+    path: str
+    title: str
+    icon: str | None = None
+    permission: str | None = None
+    children: list["MenuItem"] = []
+
+
+class CmdbNodeCreate(BaseModel):
+    parent_id: int | None = None
+    name: str
+    description: str | None = None
+    sort_order: int = 0
+
+
+class CmdbNodeUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    sort_order: int | None = None
+    parent_id: int | None = None
+
+
+class CmdbNodeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    parent_id: int | None
+    name: str
+    path: str
+    sort_order: int
+    description: str | None
+    children: list["CmdbNodeOut"] = []
+
+
+class CredentialCreate(BaseModel):
+    name: str
+    cred_type: str
+    username: str | None = None
+    secret: str
+    passphrase: str | None = None
+    description: str | None = None
+
+
+class CredentialUpdate(BaseModel):
+    name: str | None = None
+    username: str | None = None
+    secret: str | None = None
+    passphrase: str | None = None
+    description: str | None = None
+
+
+class CredentialValidate(BaseModel):
+    secret: str
+    passphrase: str | None = None
+
+
+class CredentialOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    cred_type: str
+    username: str | None
+    description: str | None
+    created_at: datetime
+
+
+class HostCreate(BaseModel):
+    node_id: int
+    name: str
+    hostname: str
+    port: int = 22
+    host_type: str = "direct"
+    jump_host_id: int | None = None
+    credential_id: int | None = None
+    inner_ip: str | None = None
+    outer_ip: str | None = None
+    meta: dict[str, Any] | None = None
+
+
+class HostUpdate(BaseModel):
+    node_id: int | None = None
+    name: str | None = None
+    hostname: str | None = None
+    port: int | None = None
+    host_type: str | None = None
+    jump_host_id: int | None = None
+    credential_id: int | None = None
+    inner_ip: str | None = None
+    outer_ip: str | None = None
+    meta: dict[str, Any] | None = None
+
+
+class HostMoveBody(BaseModel):
+    host_ids: list[int]
+    target_node_id: int
+
+
+class HostOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    node_id: int
+    name: str
+    hostname: str
+    port: int
+    host_type: str
+    jump_host_id: int | None
+    credential_id: int | None
+    inner_ip: str | None
+    outer_ip: str | None
+    is_alive: bool
+    meta: dict[str, Any] | None = None
+
+
+class HostListOut(HostOut):
+    jump_host_name: str | None = None
+    credential_name: str | None = None
+    node_name: str | None = None
+
+
+class AssetGrantBatchCreate(BaseModel):
+    grantee_type: str
+    grantee_id: int
+    target_host_ids: list[int] = Field(default_factory=list)
+    target_app_ids: list[int] = Field(default_factory=list)
+    target_job_ids: list[int] = Field(default_factory=list)
+    allow_actions: list[str] = Field(default_factory=list)
+
+
+class AssetGrantCreate(BaseModel):
+    grantee_type: str
+    grantee_id: int
+    target_type: str
+    target_project_id: int | None = None
+    target_node_id: int | None = None
+    target_host_id: int | None = None
+    target_app_id: int | None = None
+    target_job_id: int | None = None
+    allow_actions: list[str]
+
+
+class AssetGrantOut(BaseModel):
+    id: int
+    grantee_type: str
+    grantee_id: int
+    target_type: str
+    target_project_id: int | None = None
+    target_node_id: int | None = None
+    target_host_id: int | None = None
+    target_app_id: int | None = None
+    target_job_id: int | None = None
+    allow_actions: list[str]
+    target_label: str = ""
+    project_id: int | None = None
+    project_name: str | None = None
+
+
+class AssetGrantResourcesOut(BaseModel):
+    project: dict
+    hosts: list[dict]
+    apps: list[dict]
+    jobs: list[dict]
+
+
+class ProjectCreate(BaseModel):
+    name: str
+    code: str
+    description: str | None = None
+
+
+class ProjectUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    is_active: bool | None = None
+
+
+class ProjectOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    code: str
+    description: str | None
+    is_active: bool
+    created_at: datetime
+
+
+class ProjectMemberCreate(BaseModel):
+    user_id: int
+    role: str = "member"
+
+
+class AppCreate(BaseModel):
+    name: str
+    description: str | None = None
+    approval_required: bool = False
+
+
+class AppUpdate(BaseModel):
+    name: str | None = None
+    description: str | None = None
+    approval_required: bool | None = None
+
+
+class AppCopyBody(BaseModel):
+    target_project_ids: list[int]
+
+
+class AppCopyItemOut(BaseModel):
+    project_id: int
+    project_name: str
+    app_id: int
+    app_name: str
+
+
+class AppCopyOut(BaseModel):
+    items: list[AppCopyItemOut]
+
+
+class AppOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    project_id: int
+    name: str
+    description: str | None
+    approval_required: bool = False
+    created_at: datetime
+
+
+class AppEnvCreate(BaseModel):
+    env_name: str
+    deploy_type: str = "docker"
+    registry_id: int | None = None
+    image_repo: str | None = None
+    git_repo_url: str | None = None
+    git_credential_id: int | None = None
+    git_workdir: str | None = None
+    git_ref_mode: str = "both"
+    build_language: str | None = None
+    build_language_version: str | None = None
+    auto_install_runtime: bool = True
+    build_script: str | None = None
+    publish_target: str = "remote"
+    publish_mode: str = "auto"
+    binary_artifact_path: str | None = None
+    deploy_script: str | None = None
+    container_port: int | None = None
+    health_check_url: str | None = None
+    port_mappings: str | None = None
+    network_mode: str | None = None
+    container_args: str | None = None
+    env_vars: dict[str, Any] | None = None
+    volumes: list[dict[str, Any]] | None = None
+    host_ids: list[int] = []
+    node_ids: list[int] = []
+
+
+class AppEnvOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    app_id: int
+    env_name: str
+    deploy_type: str = "docker"
+    registry_id: int | None = None
+    registry_name: str | None = None
+    image_repo: str | None
+    git_repo_url: str | None = None
+    git_credential_id: int | None = None
+    git_credential_name: str | None = None
+    git_workdir: str | None = None
+    git_ref_mode: str = "both"
+    build_language: str | None = None
+    build_language_version: str | None = None
+    auto_install_runtime: bool = True
+    build_script: str | None = None
+    publish_target: str = "remote"
+    publish_mode: str = "auto"
+    binary_artifact_path: str | None = None
+    deploy_script: str | None = None
+    container_port: int | None
+    health_check_url: str | None
+    port_mappings: str | None = None
+    network_mode: str | None = None
+    container_args: str | None = None
+    host_ids: list[int] = []
+    node_ids: list[int] = []
+    host_names: list[str] = []
+    node_names: list[str] = []
+    resolved_host_count: int = 0
+
+
+class AppEnvUpdate(BaseModel):
+    deploy_type: str | None = None
+    registry_id: int | None = None
+    image_repo: str | None = None
+    git_repo_url: str | None = None
+    git_credential_id: int | None = None
+    git_workdir: str | None = None
+    git_ref_mode: str | None = None
+    build_language: str | None = None
+    build_language_version: str | None = None
+    auto_install_runtime: bool | None = None
+    build_script: str | None = None
+    publish_target: str | None = None
+    publish_mode: str | None = None
+    binary_artifact_path: str | None = None
+    deploy_script: str | None = None
+    container_port: int | None = None
+    health_check_url: str | None = None
+    port_mappings: str | None = None
+    network_mode: str | None = None
+    container_args: str | None = None
+    env_vars: dict[str, Any] | None = None
+    volumes: list[dict[str, Any]] | None = None
+    host_ids: list[int] | None = None
+    node_ids: list[int] | None = None
+
+
+class AppWithEnvsOut(AppOut):
+    envs: list["AppEnvOut"] = []
+
+
+class BuildLanguagesOut(BaseModel):
+    platform: dict[str, str]
+    languages: dict[str, list[str]]
+
+
+class PipelineTrigger(BaseModel):
+    app_env_id: int
+    image_tag: str
+    git_ref_type: str | None = None
+
+
+class GitRefOut(BaseModel):
+    name: str
+    ref_type: str
+
+
+class GitRefsOut(BaseModel):
+    repo_url: str
+    refs: list[GitRefOut] = []
+
+
+class PipelineApprovalBody(BaseModel):
+    verification_code: str = Field(..., min_length=4, max_length=12)
+    comment: str | None = None
+
+
+class PipelineRejectBody(BaseModel):
+    comment: str | None = None
+
+
+class PipelineApprovalConfigOut(BaseModel):
+    webhook_url: str | None = None
+    webhook_type: str = "auto"
+    effective_webhook_type: str | None = None
+    source: str = "none"
+    code_length: int
+    code_ttl_seconds: int
+
+
+class PipelineApprovalConfigUpdate(BaseModel):
+    webhook_url: str | None = None
+    webhook_type: str | None = None
+
+
+class HarborTagsOut(BaseModel):
+    image_repo: str
+    tags: list[str]
+    harbor_enabled: bool
+    registry_id: int | None = None
+
+
+class HarborRepoItem(BaseModel):
+    image_repo: str
+    project: str
+    name: str
+
+
+class HarborReposSearchOut(BaseModel):
+    keyword: str
+    harbor_enabled: bool
+    repositories: list[HarborRepoItem] = []
+
+
+class RegistryCreate(BaseModel):
+    name: str
+    provider: str
+    registry_url: str
+    namespace: str | None = None
+    username: str | None = None
+    secret: str
+    auth_type: str = Field(default="password", pattern="^(password|aksk)$")
+    verify_ssl: bool = True
+    description: str | None = None
+
+
+class RegistryUpdate(BaseModel):
+    name: str | None = None
+    registry_url: str | None = None
+    namespace: str | None = None
+    username: str | None = None
+    secret: str | None = None
+    auth_type: str | None = Field(default=None, pattern="^(password|aksk)$")
+    verify_ssl: bool | None = None
+    is_active: bool | None = None
+    description: str | None = None
+
+
+class RegistryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    provider: str
+    registry_url: str
+    namespace: str | None
+    username: str | None
+    verify_ssl: bool
+    is_active: bool
+    description: str | None
+    created_at: datetime
+
+
+class RegistryRepoItem(BaseModel):
+    registry_id: int
+    registry_name: str
+    provider: str
+    image_repo: str
+    registry_url: str
+
+
+class RegistryReposSearchOut(BaseModel):
+    keyword: str
+    repositories: list[RegistryRepoItem] = []
+
+
+class RegistryTagsOut(BaseModel):
+    registry_id: int
+    image_repo: str
+    tags: list[str] = []
+
+
+class PipelineRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    project_id: int
+    app_id: int
+    app_env_id: int
+    image_tag: str
+    deploy_type: str = "docker"
+    git_ref_type: str | None = None
+    build_number: int | None = None
+    build_id: str | None = None
+    publish_target: str | None = None
+    artifact_type: str | None = None
+    status: str
+    current_step: str | None
+    created_at: datetime
+    finished_at: datetime | None
+    app_name: str | None = None
+    env_name: str | None = None
+    image_repo: str | None = None
+    git_repo_url: str | None = None
+    triggered_by_username: str | None = None
+    approved_by_username: str | None = None
+    approved_at: datetime | None = None
+    approval_comment: str | None = None
+
+
+class PipelineRunDetailOut(PipelineRunOut):
+    logs: str | None = None
+
+
+class MessageOut(BaseModel):
+    message: str
+
+
+class APIError(BaseModel):
+    detail: str
+
+
+class JobTemplateCreate(BaseModel):
+    name: str
+    script: str
+    description: str | None = None
+    timeout_seconds: int = Field(default=120, ge=10, le=3600)
+
+
+class JobTemplateUpdate(BaseModel):
+    name: str | None = None
+    script: str | None = None
+    description: str | None = None
+    timeout_seconds: int | None = Field(default=None, ge=10, le=3600)
+
+
+class JobTemplateOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    script: str
+    description: str | None
+    timeout_seconds: int
+    created_by: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class JobRunTrigger(BaseModel):
+    name: str | None = None
+    template_id: int | None = None
+    script: str | None = None
+    host_ids: list[int] = Field(min_length=1)
+    timeout_seconds: int | None = Field(default=None, ge=10, le=3600)
+
+
+class JobHostResultOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    host_id: int
+    host_name: str | None = None
+    hostname: str | None = None
+    status: str
+    exit_code: int | None
+    output: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+class JobRunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    script: str
+    template_id: int | None
+    host_ids: list[int]
+    timeout_seconds: int
+    status: str
+    triggered_by: int
+    created_at: datetime
+    finished_at: datetime | None
+
+
+class JobRunDetailOut(JobRunOut):
+    results: list[JobHostResultOut] = []
+
+
+class JobHostOut(BaseModel):
+    id: int
+    name: str
+    hostname: str
+    port: int
+    host_type: str
+    has_credential: bool = False
+
+
+class RecentPipelineRunOut(BaseModel):
+    id: int
+    project_id: int
+    app_name: str | None = None
+    env_name: str | None = None
+    image_tag: str
+    status: str
+    created_at: datetime
+
+
+class RecentJobRunOut(BaseModel):
+    id: int
+    name: str
+    status: str
+    host_count: int
+    created_at: datetime
+
+
+class DashboardStatsOut(BaseModel):
+    project_count: int
+    host_count: int
+    app_count: int
+    credential_count: int
+    pipeline_running: int
+    pipeline_failed_7d: int
+    pipeline_success_7d: int
+    job_failed_7d: int
+    job_success_7d: int
+    recent_pipeline_runs: list[RecentPipelineRunOut] = []
+    recent_job_runs: list[RecentJobRunOut] = []
+
+
+class AuditLogOut(BaseModel):
+    id: int
+    user_id: int | None
+    username: str | None = None
+    action: str
+    resource_type: str | None
+    resource_id: str | None
+    host_id: int | None
+    host_name: str | None = None
+    detail: dict | None = None
+    ip_address: str | None
+    created_at: datetime
+
+
+class AuditLogListOut(BaseModel):
+    items: list[AuditLogOut]
+    total: int
+
+
+class DangerousRuleCreate(BaseModel):
+    name: str
+    pattern: str
+    description: str | None = None
+    enabled: bool = True
+    apply_webssh: bool = True
+    apply_job: bool = True
+
+
+class DangerousRuleUpdate(BaseModel):
+    name: str | None = None
+    pattern: str | None = None
+    description: str | None = None
+    enabled: bool | None = None
+    apply_webssh: bool | None = None
+    apply_job: bool | None = None
+
+
+class DangerousRuleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    pattern: str
+    description: str | None
+    enabled: bool
+    apply_webssh: bool
+    apply_job: bool
+    is_builtin: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class TerminalSessionOut(BaseModel):
+    id: int
+    user_id: int
+    username: str | None = None
+    host_id: int
+    host_name: str | None = None
+    ip_address: str | None = None
+    status: str
+    started_at: datetime
+    ended_at: datetime | None = None
+    recording_format: str = "text"
+    transcript_size: int = 0
+    transcript: str | None = None
+
+
+class TerminalSessionListOut(BaseModel):
+    items: list[TerminalSessionOut]
+    total: int
+
+
+class SftpEntryOut(BaseModel):
+    name: str
+    path: str
+    size: int
+    is_dir: bool
+    mtime: str | None = None
+
+
+class SftpListOut(BaseModel):
+    path: str
+    parent: str | None = None
+    entries: list[SftpEntryOut] = []
+
+
+class SftpMkdir(BaseModel):
+    path: str = "/"
+    name: str
+
+
+class SftpRename(BaseModel):
+    old_path: str
+    new_path: str
+
+
+class SftpReadOut(BaseModel):
+    path: str
+    content: str
+    size: int
+
+
+class SftpWrite(BaseModel):
+    path: str
+    content: str
+
+
+class CloudSyncRequest(BaseModel):
+    credential_id: int
+    region: str
+    node_id: int
+
+
+class CmdbSyncResult(BaseModel):
+    created: int = 0
+    updated: int = 0
+    total_fetched: int = 0
+    errors: list[str] = []
+
+
+class CmdbImportResult(BaseModel):
+    created: int = 0
+    updated: int = 0
+    skipped: int = 0
+    errors: list[str] = []
+
+
+class CloudRegionsOut(BaseModel):
+    aliyun: list[str]
+    tencent: list[str]
+
+
+class SystemSettingFieldOut(BaseModel):
+    key: str
+    label: str
+    value: str | bool | int | None = None
+    raw_empty: bool = True
+    source: str = "default"
+    type: str = "str"
+    options: list[str] | None = None
+    secret: bool = False
+    masked: bool = False
+    restart_required: bool = False
+    placeholder: str | None = None
+    hint: str | None = None
+
+
+class SystemSettingGroupOut(BaseModel):
+    key: str
+    title: str
+    fields: list[SystemSettingFieldOut]
+
+
+class SystemSettingsOut(BaseModel):
+    groups: list[SystemSettingGroupOut]
+
+
+class SystemSettingsUpdate(BaseModel):
+    values: dict[str, str | bool | int | None]
+
+
+class PlatformBrandingOut(BaseModel):
+    name: str
+    subtitle: str
+    tagline: str
+    logo_abbr: str
+    logo_url: str | None = None
+    terminal_watermark_enabled: bool = False
+
+
+class EnvDefinitionOut(BaseModel):
+    code: str
+    label: str

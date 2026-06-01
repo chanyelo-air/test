@@ -1,0 +1,37 @@
+# LDAP 测试环境（与平台独立启动）
+# 启动: docker compose -f docker-compose.ldap.yml up -d
+# 管理界面: http://localhost:8085  管理员 cn=admin,dc=test,dc=com / Alibaba2023@.
+# 平台 backend 在本机跑时 LDAP 地址填: ldap://127.0.0.1:389
+
+services:
+  openldap:
+    image: osixia/openldap:1.5.0
+    container_name: ldap-server
+    environment:
+      LDAP_ORGANISATION: admin
+      LDAP_DOMAIN: test.com
+      LDAP_ADMIN_PASSWORD: "Alibaba2023@."
+      LDAP_TLS: "false"
+    ports:
+      - "389:389"
+      - "636:636"
+    volumes:
+      - ldap_data:/var/lib/ldap
+      - ldap_config:/etc/ldap/slapd.d
+    restart: unless-stopped
+
+  phpldapadmin:
+    image: osixia/phpldapadmin:0.9.0
+    container_name: ldap-webadmin
+    environment:
+      PHPLDAPADMIN_LDAP_HOSTS: openldap
+      PHPLDAPADMIN_HTTPS: "false"
+    ports:
+      - "8085:80"
+    depends_on:
+      - openldap
+    restart: unless-stopped
+
+volumes:
+  ldap_data:
+  ldap_config:

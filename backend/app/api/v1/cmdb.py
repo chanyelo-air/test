@@ -1,0 +1,537 @@
+import json
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_project_id, get_current_user
+from app.core.crypto import decrypt_secret, encrypt_secret
+from app.core.database import get_db
+from app.middleware.permissions import require_permission
+from app.models import AppEnv, CmdbNode, Credential, CredentialType, Host, HostType
+from app.schemas import (
+    CmdbImportResult,
+    CmdbNodeCreate,
+    CmdbNodeOut,
+    CmdbNodeUpdate,
+    CredentialCreate,
+    CredentialOut,
+    CredentialUpdate,
+    CredentialValidate,
+    HostCreate,
+    HostListOut,
+    HostMoveBody,
+    HostOut,
+    HostUpdate,
+    MessageOut,
+)
+from app.services.cmdb_service import (
+    CmdbServiceError,
+    assert_host_ip_unique,
+    build_import_template_excel,
+    import_hosts_excel,
+    validate_cloud_aksk_secret,
+)
+from app.services.auth_engine import auth_engine
+from app.services.project_scope import get_project_host, get_project_node
+from app.services.ssh_key import load_private_key, validate_private_key
+
+router = APIRouter(prefix="/cmdb", tags=["CMDB"])
+
+
+def _host_list_out(db: Session, host: Host) -> HostListOut:
+    jump = db.query(Host).filter(Host.id == host.jump_host_id).first() if host.jump_host_id else None
+    cred = db.query(Credential).filter(Credential.id == host.credential_id).first() if host.credential_id else None
+    node = db.query(CmdbNode).filter(CmdbNode.id == host.node_id).first()
+    return HostListOut(
+        id=host.id,
+        node_id=host.node_id,
+        name=host.name,
+        hostname=host.hostname,
+        port=host.port,
+        host_type=host.host_type.value,
+        jump_host_id=host.jump_host_id,
+        credential_id=host.credential_id,
+        inner_ip=host.inner_ip,
+        outer_ip=host.outer_ip,
+        is_alive=host.is_alive,
+        meta=host.meta,
+        jump_host_name=jump.name if jump else None,
+        credential_name=cred.name if cred else None,
+        node_name=node.name if node else None,
+    )
+
+
+def _build_tree(nodes: list[CmdbNode], parent_id: int | None = None) -> list[CmdbNodeOut]:
+    result = []
+    for node in sorted([n for n in nodes if n.parent_id == parent_id], key=lambda n: n.sort_order):
+        result.append(
+            CmdbNodeOut(
+                id=node.id,
+                parent_id=node.parent_id,
+                name=node.name,
+                path=node.path,
+                sort_order=node.sort_order,
+                description=node.description,
+                children=_build_tree(nodes, node.id),
+            )
+        )
+    return result
+
+
+def _rebuild_path(db: Session, node: CmdbNode) -> None:
+    if node.parent_id:
+        parent = db.query(CmdbNode).filter(CmdbNode.id == node.parent_id).first()
+        node.path = f"{parent.path}{node.id}/" if parent else f"/{node.id}/"
+    else:
+        node.path = f"/{node.id}/"
+
+
+@router.get("/nodes/tree", response_model=list[CmdbNodeOut])
+def get_node_tree(
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    user=Depends(get_current_user),
+    _: object = Depends(require_permission("cmdb:view")),
+):
+    nodes = auth_engine.accessible_cmdb_nodes(db, user, project_id)
+    return _build_tree(nodes)
+
+
+@router.get("/hosts", response_model=list[HostListOut])
+def list_all_hosts(
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    user=Depends(get_current_user),
+    _: object = Depends(require_permission("cmdb:view")),
+):
+    hosts = db.query(Host).filter(Host.project_id == project_id).order_by(Host.id.desc()).all()
+    visible = auth_engine.filter_hosts_for_user(db, user, hosts, project_id)
+    return [_host_list_out(db, h) for h in visible]
+
+
+@router.post("/nodes", response_model=CmdbNodeOut, status_code=status.HTTP_201_CREATED)
+def create_node(
+    body: CmdbNodeCreate,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("cmdb:manage")),
+):
+    if body.parent_id is not None:
+        get_project_node(db, project_id, body.parent_id)
+    node = CmdbNode(
+        project_id=project_id,
+        parent_id=body.parent_id,
+        name=body.name,
+        description=body.description,
+        sort_order=body.sort_order,
+        path="/",
+    )
+    db.add(node)
+    db.flush()
+    _rebuild_path(db, node)
+    db.commit()
+    db.refresh(node)
+    return CmdbNodeOut(
+        id=node.id,
+        parent_id=node.parent_id,
+        name=node.name,
+        path=node.path,
+        sort_order=node.sort_order,
+        description=node.description,
+        children=[],
+    )
+
+
+@router.put("/nodes/{node_id}", response_model=CmdbNodeOut)
+def update_node(
+    node_id: int,
+    body: CmdbNodeUpdate,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("cmdb:manage")),
+):
+    node = get_project_node(db, project_id, node_id)
+    if body.name is not None:
+        node.name = body.name
+    if body.description is not None:
+        node.description = body.description
+    if body.sort_order is not None:
+        node.sort_order = body.sort_order
+    if body.parent_id is not None:
+        if body.parent_id:
+            get_project_node(db, project_id, body.parent_id)
+        node.parent_id = body.parent_id
+    _rebuild_path(db, node)
+    db.commit()
+    db.refresh(node)
+    return CmdbNodeOut(
+        id=node.id,
+        parent_id=node.parent_id,
+        name=node.name,
+        path=node.path,
+        sort_order=node.sort_order,
+        description=node.description,
+        children=[],
+    )
+
+
+@router.delete("/nodes/{node_id}", response_model=MessageOut)
+def delete_node(
+    node_id: int,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("cmdb:manage")),
+):
+    node = get_project_node(db, project_id, node_id)
+    db.delete(node)
+    db.commit()
+    return MessageOut(message="删除成功")
+
+
+@router.get("/nodes/{node_id}/hosts", response_model=list[HostListOut])
+def list_hosts_by_node(
+    node_id: int,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    user=Depends(get_current_user),
+    _: object = Depends(require_permission("cmdb:view")),
+):
+    node = get_project_node(db, project_id, node_id)
+    prefix = node.path
+    node_ids = [
+        n.id
+        for n in db.query(CmdbNode).filter(
+            CmdbNode.project_id == project_id,
+            CmdbNode.path.like(f"{prefix}%"),
+        ).all()
+    ]
+    hosts = db.query(Host).filter(Host.project_id == project_id, Host.node_id.in_(node_ids)).all()
+    visible = auth_engine.filter_hosts_for_user(db, user, hosts, project_id)
+    return [_host_list_out(db, h) for h in visible]
+
+
+@router.post("/hosts", response_model=HostOut, status_code=status.HTTP_201_CREATED)
+def create_host(
+    body: HostCreate,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("cmdb:manage")),
+):
+    if body.host_type == "internal" and not body.jump_host_id:
+        raise HTTPException(status_code=400, detail="内网主机必须指定跳板机")
+    node = get_project_node(db, project_id, body.node_id)
+    if body.jump_host_id:
+        get_project_host(db, project_id, body.jump_host_id)
+    if body.credential_id:
+        cred = db.query(Credential).filter(
+            Credential.id == body.credential_id,
+            Credential.project_id == project_id,
+        ).first()
+        if not cred:
+            raise HTTPException(status_code=404, detail="凭证不存在或不属于当前项目")
+    try:
+        assert_host_ip_unique(
+            db,
+            hostname=body.hostname,
+            inner_ip=body.inner_ip,
+            outer_ip=body.outer_ip,
+        )
+    except CmdbServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    host = Host(
+        project_id=project_id,
+        node_id=body.node_id,
+        name=body.name,
+        hostname=body.hostname,
+        port=body.port,
+        host_type=HostType(body.host_type),
+        jump_host_id=body.jump_host_id,
+        credential_id=body.credential_id,
+        inner_ip=body.inner_ip,
+        outer_ip=body.outer_ip,
+        meta=body.meta,
+    )
+    db.add(host)
+    db.commit()
+    db.refresh(host)
+    return HostOut.model_validate(host)
+
+
+@router.put("/hosts/{host_id}", response_model=HostOut)
+def update_host(
+    host_id: int,
+    body: HostUpdate,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("cmdb:manage")),
+):
+    host = get_project_host(db, project_id, host_id)
+    if body.node_id is not None:
+        get_project_node(db, project_id, body.node_id)
+        host.node_id = body.node_id
+    if body.jump_host_id is not None and body.jump_host_id:
+        get_project_host(db, project_id, body.jump_host_id)
+    if body.credential_id is not None and body.credential_id:
+        cred = db.query(Credential).filter(
+            Credential.id == body.credential_id,
+            Credential.project_id == project_id,
+        ).first()
+        if not cred:
+            raise HTTPException(status_code=404, detail="凭证不存在或不属于当前项目")
+    for field in ("name", "hostname", "port", "jump_host_id", "credential_id", "inner_ip", "outer_ip", "meta"):
+        val = getattr(body, field)
+        if val is not None:
+            setattr(host, field, val)
+    if body.host_type is not None:
+        host.host_type = HostType(body.host_type)
+    try:
+        assert_host_ip_unique(
+            db,
+            hostname=host.hostname,
+            inner_ip=host.inner_ip,
+            outer_ip=host.outer_ip,
+            exclude_host_id=host.id,
+        )
+    except CmdbServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.commit()
+    db.refresh(host)
+    return HostOut.model_validate(host)
+
+
+@router.post("/hosts/move", response_model=MessageOut)
+def move_hosts(
+    body: HostMoveBody,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("cmdb:manage")),
+):
+    if not body.host_ids:
+        raise HTTPException(status_code=400, detail="请选择要移动的主机")
+    target = get_project_node(db, project_id, body.target_node_id)
+    hosts = db.query(Host).filter(Host.project_id == project_id, Host.id.in_(body.host_ids)).all()
+    if len(hosts) != len(set(body.host_ids)):
+        raise HTTPException(status_code=404, detail="部分主机不存在")
+    for host in hosts:
+        host.node_id = body.target_node_id
+    db.commit()
+    return MessageOut(message=f"已移动 {len(hosts)} 台主机到「{target.name}」")
+
+
+@router.delete("/hosts/{host_id}", response_model=MessageOut)
+def delete_host(
+    host_id: int,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("cmdb:manage")),
+):
+    host = get_project_host(db, project_id, host_id)
+    db.delete(host)
+    db.commit()
+    return MessageOut(message="删除成功")
+
+
+@router.get("/credentials", response_model=list[CredentialOut])
+def list_credentials(
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("credential:view")),
+):
+    return (
+        db.query(Credential)
+        .filter(Credential.project_id == project_id)
+        .order_by(Credential.id.desc())
+        .all()
+    )
+
+
+def _validate_credential_secret(cred_type: CredentialType, secret: str, passphrase: str | None, provider: str | None = None) -> str:
+    if cred_type == CredentialType.SSH_KEY:
+        try:
+            load_private_key(secret, passphrase)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return secret
+    if cred_type == CredentialType.SSH_PASSWORD:
+        if not secret.strip():
+            raise HTTPException(status_code=400, detail="SSH 密码不能为空")
+        return secret
+    if cred_type == CredentialType.GIT_HTTP:
+        if not secret.strip():
+            raise HTTPException(status_code=400, detail="Git 密码不能为空")
+        return secret
+    if cred_type == CredentialType.CLOUD_AKSK:
+        try:
+            return validate_cloud_aksk_secret(secret, provider)
+        except CmdbServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return secret
+
+
+def _credential_usage(db: Session, cred_id: int) -> tuple[int, int]:
+    host_count = db.query(Host).filter(Host.credential_id == cred_id).count()
+    git_count = db.query(AppEnv).filter(AppEnv.git_credential_id == cred_id).count()
+    return host_count, git_count
+
+
+@router.post("/credentials/validate")
+def validate_credential(
+    body: CredentialValidate,
+    _: object = Depends(require_permission("credential:manage")),
+):
+    try:
+        return validate_private_key(body.secret, body.passphrase)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/credentials", response_model=CredentialOut, status_code=status.HTTP_201_CREATED)
+def create_credential(
+    body: CredentialCreate,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("credential:manage")),
+):
+    cred_type = CredentialType(body.cred_type)
+    if cred_type == CredentialType.GIT_HTTP and not (body.username or "").strip():
+        raise HTTPException(status_code=400, detail="Git 用户名不能为空")
+    secret = _validate_credential_secret(cred_type, body.secret, body.passphrase, body.description)
+    cred = Credential(
+        project_id=project_id,
+        name=body.name,
+        cred_type=cred_type,
+        username=body.username,
+        encrypted_payload=encrypt_secret(secret),
+        encrypted_passphrase=encrypt_secret(body.passphrase) if body.passphrase else None,
+        description=body.description,
+    )
+    db.add(cred)
+    db.commit()
+    db.refresh(cred)
+    return CredentialOut.model_validate(cred)
+
+
+@router.put("/credentials/{cred_id}", response_model=CredentialOut)
+def update_credential(
+    cred_id: int,
+    body: CredentialUpdate,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("credential:manage")),
+):
+    cred = db.query(Credential).filter(Credential.id == cred_id, Credential.project_id == project_id).first()
+    if not cred:
+        raise HTTPException(status_code=404, detail="凭证不存在")
+
+    cred_type = cred.cred_type
+
+    if body.name is not None:
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="凭证名称不能为空")
+        cred.name = name
+
+    if body.username is not None:
+        username = body.username.strip() if body.username else ""
+        if cred_type == CredentialType.GIT_HTTP and not username:
+            raise HTTPException(status_code=400, detail="Git 用户名不能为空")
+        cred.username = body.username
+
+    if body.description is not None:
+        cred.description = body.description
+
+    secret_provided = body.secret is not None and body.secret.strip()
+    provider = body.description if body.description is not None else cred.description
+
+    if secret_provided:
+        secret = _validate_credential_secret(cred_type, body.secret, body.passphrase, provider)
+        cred.encrypted_payload = encrypt_secret(secret)
+    elif cred_type == CredentialType.CLOUD_AKSK and (body.username is not None or body.description is not None):
+        existing = json.loads(decrypt_secret(cred.encrypted_payload))
+        access_key = (
+            body.username.strip()
+            if body.username is not None
+            else (cred.username or existing.get("access_key", "")).strip()
+        )
+        prov = (
+            body.description.strip().lower()
+            if body.description is not None
+            else (cred.description or existing.get("provider", "")).strip().lower()
+        )
+        secret_key = existing.get("secret_key", "")
+        try:
+            merged = validate_cloud_aksk_secret(
+                json.dumps({"access_key": access_key, "secret_key": secret_key, "provider": prov}),
+                prov,
+            )
+        except CmdbServiceError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        cred.encrypted_payload = encrypt_secret(merged)
+        cred.username = access_key
+
+    if body.passphrase is not None:
+        if cred_type == CredentialType.SSH_KEY:
+            key_material = body.secret if secret_provided else decrypt_secret(cred.encrypted_payload)
+            try:
+                load_private_key(key_material, body.passphrase or None)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            cred.encrypted_passphrase = encrypt_secret(body.passphrase) if body.passphrase else None
+        elif body.passphrase:
+            cred.encrypted_passphrase = encrypt_secret(body.passphrase)
+
+    db.commit()
+    db.refresh(cred)
+    return CredentialOut.model_validate(cred)
+
+
+@router.delete("/credentials/{cred_id}", response_model=MessageOut)
+def delete_credential(
+    cred_id: int,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("credential:manage")),
+):
+    cred = db.query(Credential).filter(Credential.id == cred_id, Credential.project_id == project_id).first()
+    if not cred:
+        raise HTTPException(status_code=404, detail="凭证不存在")
+    host_count, git_count = _credential_usage(db, cred_id)
+    db.delete(cred)
+    db.commit()
+    parts = ["删除成功"]
+    if host_count:
+        parts.append(f"{host_count} 台主机已解除绑定")
+    if git_count:
+        parts.append(f"{git_count} 个 Git 任务已解除绑定")
+    return MessageOut(message="；".join(parts))
+
+
+@router.get("/hosts/import-template")
+def download_import_template(
+    _: object = Depends(require_permission("cmdb:view")),
+):
+    content = build_import_template_excel()
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="cmdb_import_template.xlsx"'},
+    )
+
+
+@router.post("/hosts/import", response_model=CmdbImportResult)
+async def import_hosts(
+    node_id: int = Query(...),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    _: object = Depends(require_permission("cmdb:manage")),
+):
+    get_project_node(db, project_id, node_id)
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xls")):
+        raise HTTPException(status_code=400, detail="请上传 .xlsx 文件")
+    data = await file.read()
+    try:
+        return import_hosts_excel(db, data, node_id)
+    except CmdbServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

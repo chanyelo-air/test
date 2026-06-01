@@ -1,0 +1,29 @@
+Metadata-Version: 2.4
+Name: opsplatform-commercial
+Version: 1.0.0
+Summary: OpsPlatform 商业版闭源扩展包（License 校验 + 企业功能）
+Requires-Python: >=3.12
+Description-Content-Type: text/markdown
+Requires-Dist: cryptography>=44.0.0
+Requires-Dist: fastapi>=0.115.0
+Requires-Dist: sqlalchemy>=2.0.0
+Requires-Dist: ldap3>=2.9.0
+Requires-Dist: httpx>=0.28.0
+
+# OpsPlatform 商业版（闭源）
+
+安装方式（在 `backend` 同机部署时）：
+
+```bash
+pip install ./commercial/opsplatform-commercial
+```
+
+或通过 wheel：
+
+```bash
+pip install dist/opsplatform_commercial-1.0.0-py3-none-any.whl
+```
+
+包含：License 签名校验、资产授权、LDAP、会话录像、危险命令、发布审批、云同步、数据保留、品牌定制。
+
+**勿将本包源码或 wheel 放入开源仓库。**

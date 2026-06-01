@@ -1,0 +1,68 @@
+import { defineStore } from 'pinia'
+import { settingsApi, type PlatformBranding } from '@/api'
+
+const DEFAULTS: PlatformBranding = {
+  name: 'OpsPlatform',
+  subtitle: '运维平台',
+  tagline: '企业级轻量容器云运维平台',
+  logo_abbr: 'OP',
+  logo_url: null,
+  terminal_watermark_enabled: false,
+}
+
+export const useBrandingStore = defineStore('branding', {
+  state: (): PlatformBranding & { loaded: boolean; fetchOk: boolean } => ({
+    ...DEFAULTS,
+    loaded: false,
+    fetchOk: false,
+  }),
+  actions: {
+    apply(payload: PlatformBranding) {
+      this.name = payload.name || DEFAULTS.name
+      this.subtitle = payload.subtitle || DEFAULTS.subtitle
+      this.tagline = payload.tagline || DEFAULTS.tagline
+      this.logo_abbr = payload.logo_abbr || DEFAULTS.logo_abbr
+      this.logo_url = payload.logo_url || null
+      this.terminal_watermark_enabled =
+        payload.terminal_watermark_enabled === true || payload.terminal_watermark_enabled === 'true'
+      this.applyFavicon()
+    },
+    applyFavicon() {
+      let href: string
+      if (this.logo_url) {
+        href = this.logo_url.startsWith('http') ? this.logo_url : `${window.location.origin}${this.logo_url}`
+      } else {
+        const abbr = (this.logo_abbr || 'OP').slice(0, 2).replace(/[<>&"']/g, '')
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#2563eb"/><text x="16" y="21" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700" font-family="Inter,Arial,sans-serif">${abbr}</text></svg>`
+        href = `data:image/svg+xml,${encodeURIComponent(svg)}`
+      }
+      const links = ['icon', 'shortcut icon']
+      for (const rel of links) {
+        let link = document.querySelector(`link[rel="${rel}"]`) as HTMLLinkElement | null
+        if (!link) {
+          link = document.createElement('link')
+          link.rel = rel
+          document.head.appendChild(link)
+        }
+        link.type = href.startsWith('data:image/svg') ? 'image/svg+xml' : ''
+        link.href = href
+      }
+    },
+    applyDocumentTitle(pageTitle?: string) {
+      document.title = pageTitle ? `${pageTitle} · ${this.name}` : this.name
+    },
+    async load() {
+      try {
+        const { data } = await settingsApi.getBranding()
+        this.apply(data)
+        this.fetchOk = true
+      } catch (err) {
+        console.warn('[branding] 加载平台配置失败，使用默认值', err)
+        if (!this.fetchOk) this.apply(DEFAULTS)
+      } finally {
+        this.loaded = true
+        this.applyDocumentTitle()
+      }
+    },
+  },
+})

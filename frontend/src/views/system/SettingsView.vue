@@ -1,0 +1,480 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { useAuthStore } from '@/stores/auth'
+import { useBrandingStore } from '@/stores/branding'
+import { useEditionStore } from '@/stores/edition'
+import ProjectConfigPanel from '@/components/ProjectConfigPanel.vue'
+import PlatformLogoUpload from '@/components/PlatformLogoUpload.vue'
+import PlatformEnvDefinitions from '@/components/PlatformEnvDefinitions.vue'
+import { settingsApi, type SystemSettingField, type SystemSettingGroup } from '@/api'
+import { useEnvDefinitionsStore } from '@/stores/envDefinitions'
+
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
+const branding = useBrandingStore()
+const edition = useEditionStore()
+const envDefinitions = useEnvDefinitionsStore()
+const loading = ref(false)
+const saving = ref(false)
+const testingLdap = ref(false)
+const testingWebhook = ref(false)
+const activeSection = ref('projects')
+const groups = ref<SystemSettingGroup[]>([])
+const form = ref<Record<string, string | boolean | number | null>>({})
+const touchedSecrets = ref<Record<string, boolean>>({})
+
+const canManage = computed(() => auth.hasPermission('settings:manage'))
+const canViewProjects = computed(() => auth.hasPermission('settings:view') || auth.hasPermission('settings:manage'))
+
+const SETTINGS_EDITION_MAP: Record<string, string> = {
+  ldap: 'ldap',
+  webhook: 'pipeline_approval',
+  security: 'retention',
+}
+
+const navItems = computed(() => {
+  const items: { key: string; title: string }[] = []
+  if (canViewProjects.value) {
+    items.push({ key: 'projects', title: '项目配置' })
+  }
+  for (const group of groups.value) {
+    const feat = SETTINGS_EDITION_MAP[group.key]
+    if (feat && !edition.hasFeature(feat)) continue
+    items.push({ key: group.key, title: group.title })
+  }
+  return items
+})
+
+const activeGroup = computed(() => groups.value.find((g) => g.key === activeSection.value))
+
+const sectionTitle = computed(() => {
+  if (activeSection.value === 'projects') return '项目配置'
+  return activeGroup.value?.title || '全局配置'
+})
+
+const SECTION_DESCRIPTIONS: Record<string, string> = {
+  projects: '管理业务项目空间，顶栏「当前项目」切换后，CMDB、发布、作业等模块均按所选项目隔离。',
+  platform: '配置平台名称、Logo、登录页文案等全局展示信息。留空项将使用环境变量或系统默认值。',
+  env: '定义环境标识与显示名称，供「任务配置」与「发布流水线」下拉选择使用。',
+  infra: '配置数据库、Redis 与 Celery。Redis 保存后立即用于发布锁；数据库与 Celery Broker 变更需重启后端。',
+  security: '配置审计日志、会话录像保留天数及 Web 终端水印；保存后立即生效。',
+  ldap: '配置 LDAP 登录，启用后用户可使用企业目录账号登录平台。',
+  webhook: '配置发布审批 Webhook，需审批的发布触发后向企业微信、钉钉等推送验证码。',
+}
+
+const sectionDesc = computed(() => SECTION_DESCRIPTIONS[activeSection.value] || '')
+
+const isSettingsSection = computed(() => activeSection.value !== 'projects')
+
+const SOURCE_LABELS: Record<string, string> = {
+  db: '界面配置',
+  env: '环境变量',
+  bootstrap: '持久化文件',
+  default: '系统默认',
+}
+
+const WEBHOOK_TYPE_OPTIONS = [
+  { label: '自动识别', value: 'auto' },
+  { label: '企业微信', value: 'wecom' },
+  { label: '钉钉', value: 'dingtalk' },
+  { label: '通用 JSON', value: 'generic' },
+]
+
+const hasRestartFields = computed(() =>
+  Boolean(activeGroup.value?.fields.some((f) => f.restart_required)),
+)
+
+function fieldsForSection(sectionKey: string): SystemSettingField[] {
+  if (sectionKey === 'projects') return []
+  const group = groups.value.find((g) => g.key === sectionKey)
+  return group?.fields || []
+}
+
+function buildPayload(sectionKey: string = activeSection.value) {
+  const fields = fieldsForSection(sectionKey)
+  const values: Record<string, string | boolean | number | null> = {}
+  for (const field of fields) {
+    if (field.type === 'logo') continue
+    values[field.key] = form.value[field.key]
+    if (field.secret && field.masked && !touchedSecrets.value[field.key]) {
+      delete values[field.key]
+    }
+  }
+  return values
+}
+
+function sourceTag(field: SystemSettingField) {
+  return SOURCE_LABELS[field.source] || field.source
+}
+
+function sourceTagType(field: SystemSettingField) {
+  if (field.source === 'db') return 'success'
+  if (field.source === 'env') return 'warning'
+  return 'info'
+}
+
+async function load() {
+  loading.value = true
+  try {
+    const { data } = await settingsApi.get()
+    groups.value = data.groups
+    const next: Record<string, string | boolean | number | null> = {}
+    for (const group of data.groups) {
+      for (const field of group.fields) {
+        if (field.type === 'bool') {
+          next[field.key] = Boolean(field.value)
+        } else if (field.type === 'int') {
+          next[field.key] = field.value === null || field.value === '' ? 0 : Number(field.value)
+        } else {
+          next[field.key] = field.value ?? ''
+        }
+      }
+    }
+    form.value = next
+    touchedSecrets.value = {}
+    ensureActiveSection()
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '加载配置失败')
+  } finally {
+    loading.value = false
+  }
+}
+
+function validateEnvDefinitionsPayload(): boolean {
+  const raw = form.value.platform_env_definitions
+  if (typeof raw !== 'string' || !raw.trim()) {
+    ElMessage.warning('请至少保留一个环境定义')
+    return false
+  }
+  try {
+    const data = JSON.parse(raw)
+    if (!Array.isArray(data) || !data.length) throw new Error('empty')
+    const seen = new Set<string>()
+    for (const item of data) {
+      const code = String(item.code || '').trim().toLowerCase()
+      const label = String(item.label || '').trim()
+      if (!code || !/^[a-z][a-z0-9_-]{0,31}$/.test(code)) {
+        ElMessage.warning('环境标识无效，请使用小写字母开头')
+        return false
+      }
+      if (!label) {
+        ElMessage.warning(`请填写环境「${code}」的显示名称`)
+        return false
+      }
+      if (seen.has(code)) {
+        ElMessage.warning(`环境标识「${code}」重复`)
+        return false
+      }
+      seen.add(code)
+    }
+    return true
+  } catch {
+    ElMessage.warning('环境定义格式无效')
+    return false
+  }
+}
+
+async function save() {
+  if (!activeGroup.value) return
+  if (activeSection.value === 'env' && !validateEnvDefinitionsPayload()) {
+    return
+  }
+  saving.value = true
+  try {
+    const sectionKey = activeSection.value
+    const { data } = await settingsApi.update(buildPayload(sectionKey))
+    groups.value = data.groups
+    ElMessage.success(hasRestartFields.value ? '已保存，部分配置需重启后端生效' : '已保存')
+    await load()
+    if (sectionKey === 'platform' || sectionKey === 'security') {
+      await branding.load()
+    }
+    if (sectionKey === 'env') {
+      await envDefinitions.load()
+    }
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '保存失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function testLdap() {
+  testingLdap.value = true
+  try {
+    const { data } = await settingsApi.testLdap(buildPayload('ldap'))
+    ElMessage.success(data.message)
+  } catch (e: any) {
+    const detail = e.response?.data?.detail
+    if (typeof detail === 'string' && detail.includes('\n')) {
+      ElMessageBox.alert(detail, 'LDAP 测试失败', { type: 'error' })
+    } else {
+      ElMessage.error(detail || 'LDAP 测试失败')
+    }
+  } finally {
+    testingLdap.value = false
+  }
+}
+
+async function testWebhook() {
+  testingWebhook.value = true
+  try {
+    const { data } = await settingsApi.testWebhook(buildPayload('webhook'))
+    ElMessage.success(data.message)
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || 'Webhook 测试失败')
+  } finally {
+    testingWebhook.value = false
+  }
+}
+
+function onSecretInput(key: string) {
+  touchedSecrets.value[key] = true
+}
+
+function selectSection(key: string) {
+  activeSection.value = key
+  router.replace({ path: route.path, query: { tab: key } })
+}
+
+function ensureActiveSection() {
+  const tab = typeof route.query.tab === 'string' ? route.query.tab : ''
+  const keys = navItems.value.map((item) => item.key)
+  if (tab && keys.includes(tab)) {
+    activeSection.value = tab
+    return
+  }
+  if (keys.includes(activeSection.value)) return
+  activeSection.value = keys[0] || 'projects'
+}
+
+watch(
+  () => route.query.tab,
+  () => ensureActiveSection(),
+)
+
+onMounted(async () => {
+  await edition.load()
+  await load()
+})
+</script>
+
+<template>
+  <el-card v-loading="loading" class="settings-page">
+    <div class="settings-layout">
+      <aside class="settings-sidebar">
+        <div class="sidebar-title">全局配置</div>
+        <nav class="settings-nav">
+          <button
+            v-for="item in navItems"
+            :key="item.key"
+            type="button"
+            class="nav-item"
+            :class="{ active: activeSection === item.key }"
+            @click="selectSection(item.key)"
+          >
+            {{ item.title }}
+          </button>
+        </nav>
+      </aside>
+
+      <section class="settings-content">
+        <div class="content-header">
+          <div>
+            <h3 class="content-title">{{ sectionTitle }}</h3>
+            <p v-if="sectionDesc" class="content-desc">{{ sectionDesc }}</p>
+          </div>
+          <el-button v-if="isSettingsSection && canManage" :loading="saving" type="primary" @click="save">
+            保存
+          </el-button>
+        </div>
+
+        <el-alert
+          v-if="isSettingsSection && hasRestartFields && activeSection === 'infra'"
+          type="info"
+          :closable="false"
+          title="数据库与 Celery Broker 变更需重启后端服务后生效"
+          style="margin-bottom: 16px"
+        />
+
+        <ProjectConfigPanel v-if="activeSection === 'projects'" />
+
+        <el-form v-else-if="activeGroup" label-width="160px" class="settings-form">
+          <template v-for="field in activeGroup.fields" :key="field.key">
+            <el-form-item v-if="field.type === 'logo' && edition.hasFeature('branding')" :label="field.label">
+              <PlatformLogoUpload v-model="form[field.key]" :disabled="!canManage" />
+              <div v-if="field.hint" class="form-hint">{{ field.hint }}</div>
+            </el-form-item>
+            <el-form-item v-else-if="field.type === 'env_definitions'" :label="field.label">
+              <PlatformEnvDefinitions
+                v-model="form[field.key]"
+                :disabled="!canManage"
+              />
+              <div v-if="field.hint" class="form-hint">{{ field.hint }}</div>
+            </el-form-item>
+            <el-form-item v-else :label="field.label">
+              <div class="field-row">
+                <template v-if="field.type === 'bool'">
+                  <el-switch v-model="form[field.key]" :disabled="!canManage" />
+                </template>
+                <template v-else-if="field.type === 'int'">
+                  <el-input-number v-model="form[field.key]" :disabled="!canManage" :min="1" />
+                </template>
+                <template v-else-if="field.type === 'select'">
+                  <el-select v-model="form[field.key]" :disabled="!canManage" style="width: 100%">
+                    <el-option
+                      v-for="opt in WEBHOOK_TYPE_OPTIONS"
+                      :key="opt.value"
+                      :label="opt.label"
+                      :value="opt.value"
+                    />
+                  </el-select>
+                </template>
+                <template v-else-if="field.secret">
+                  <el-input
+                    v-model="form[field.key]"
+                    type="password"
+                    show-password
+                    :disabled="!canManage"
+                    :placeholder="field.placeholder || '留空表示不修改'"
+                    @input="onSecretInput(field.key)"
+                  />
+                </template>
+                <template v-else>
+                  <el-input
+                    v-model="form[field.key]"
+                    :disabled="!canManage"
+                    :placeholder="field.placeholder"
+                    clearable
+                  />
+                </template>
+                <el-tag size="small" :type="sourceTagType(field)">{{ sourceTag(field) }}</el-tag>
+                <el-tag v-if="field.restart_required" size="small" type="warning">需重启</el-tag>
+              </div>
+              <div v-if="field.hint" class="form-hint">{{ field.hint }}</div>
+            </el-form-item>
+          </template>
+
+          <el-form-item v-if="activeGroup.key === 'ldap' && canManage">
+            <el-button :loading="testingLdap" @click="testLdap">测试 LDAP 连接</el-button>
+          </el-form-item>
+          <el-form-item v-if="activeGroup.key === 'webhook' && canManage">
+            <el-button :loading="testingWebhook" @click="testWebhook">测试 Webhook</el-button>
+          </el-form-item>
+        </el-form>
+      </section>
+    </div>
+  </el-card>
+</template>
+
+<style scoped>
+.settings-page :deep(.el-card__body) {
+  padding: 0;
+}
+
+.settings-layout {
+  display: flex;
+  min-height: 560px;
+}
+
+.settings-sidebar {
+  width: 200px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--op-border);
+  background: #f8fafc;
+  padding: 16px 0;
+}
+
+.sidebar-title {
+  padding: 0 20px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--op-text-secondary);
+  letter-spacing: 0.02em;
+}
+
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 8px;
+}
+
+.nav-item {
+  display: block;
+  width: 100%;
+  padding: 10px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--op-text);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.nav-item:hover {
+  background: #eef2f7;
+}
+
+.nav-item.active {
+  background: #eff6ff;
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+.settings-content {
+  flex: 1;
+  min-width: 0;
+  padding: 20px 24px 24px;
+}
+
+.content-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.content-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--op-text);
+}
+
+.content-desc {
+  margin: 8px 0 0;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  max-width: 640px;
+}
+
+.settings-form {
+  max-width: 760px;
+}
+
+.field-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.field-row > :first-child {
+  flex: 1;
+}
+
+.form-hint {
+  margin-top: 4px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+</style>

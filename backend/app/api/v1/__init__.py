@@ -1,0 +1,19 @@
+from fastapi import APIRouter
+
+from app.api.v1 import audit, auth, cmdb, dashboard, jobs, pipeline, projects, rbac, registries, sftp, system_settings, terminal
+
+api_router = APIRouter(prefix="/api/v1")
+api_router.include_router(auth.router)
+api_router.include_router(audit.router)
+api_router.include_router(dashboard.router)
+api_router.include_router(rbac.router)
+api_router.include_router(cmdb.router)
+api_router.include_router(projects.router)
+api_router.include_router(registries.router)
+api_router.include_router(pipeline.router)
+api_router.include_router(jobs.router)
+api_router.include_router(sftp.router)
+api_router.include_router(terminal.router)
+api_router.include_router(terminal.ws_router)
+api_router.include_router(system_settings.router)
+api_router.include_router(system_settings.public_router)

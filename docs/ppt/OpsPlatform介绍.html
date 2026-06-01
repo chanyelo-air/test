@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpsPlatform DevOps 运维平台</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reveal.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/theme/white.css" />
+  <style>
+    :root { --ops-blue: #1a56db; --ops-dark: #1f2937; }
+    .reveal h1, .reveal h2, .reveal h3 { color: var(--ops-blue); font-family: "Microsoft YaHei", "PingFang SC", sans-serif; }
+    .reveal { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: var(--ops-dark); }
+    .reveal table { font-size: 0.72em; margin: 0 auto; }
+    .reveal table th { background: #dbeafe; }
+    .reveal blockquote { background: #f3f4f6; border-left: 4px solid var(--ops-blue); padding: 0.6em 1em; font-size: 0.85em; }
+    .reveal .subtitle { color: #6b7280; font-size: 0.9em; margin-top: 0.5em; }
+    .reveal pre code { max-height: 420px; font-size: 0.55em; }
+    .reveal .footer-bar { position: fixed; bottom: 12px; left: 24px; font-size: 12px; color: #9ca3af; z-index: 20; }
+  </style>
+</head>
+<body>
+  <div class="footer-bar">OpsPlatform DevOps 运维平台</div>
+  <div class="reveal">
+    <div class="slides">
+
+      <section>
+        <h1>OpsPlatform</h1>
+        <h3>DevOps 运维平台</h3>
+        <p class="subtitle">统一 CMDB · 发布流水线 · Web 终端 · 安全审计</p>
+      </section>
+
+      <section>
+        <h2>目录</h2>
+        <ol>
+          <li>平台定位与价值</li>
+          <li>功能模块概览</li>
+          <li>权限与安全体系</li>
+          <li>发布流水线</li>
+          <li>部署架构</li>
+          <li>生产部署要点</li>
+          <li>总结与展望</li>
+        </ol>
+      </section>
+
+      <section>
+        <h2>1. 平台定位</h2>
+        <ul>
+          <li>面向运维与研发团队的一站式运维入口</li>
+          <li>资产统一管理（CMDB）</li>
+          <li>标准化发布流程（Git / Docker）</li>
+          <li>安全可控的远程运维（Web 终端 + SFTP）</li>
+          <li>批量作业与审计合规</li>
+        </ul>
+        <blockquote>替代分散的 SSH 工具、手工脚本与缺乏权限控制的发布方式</blockquote>
+      </section>
+
+      <section>
+        <h2>2. 功能模块</h2>
+        <table>
+          <thead><tr><th>模块</th><th>能力</th></tr></thead>
+          <tbody>
+            <tr><td>总览</td><td>主机、应用、发布概况</td></tr>
+            <tr><td>CMDB</td><td>目录树、主机、云同步</td></tr>
+            <tr><td>密钥中心</td><td>SSH / Git / 镜像仓库凭证</td></tr>
+            <tr><td>发布中心</td><td>应用、任务、流水线</td></tr>
+            <tr><td>作业平台</td><td>批量脚本执行</td></tr>
+            <tr><td>Web 终端</td><td>SSH + SFTP + 会话录像</td></tr>
+            <tr><td>安全审计</td><td>录像回放、危险命令规则</td></tr>
+            <tr><td>系统管理</td><td>用户、角色、资产授权</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>3. 权限体系</h2>
+        <p><strong>RBAC + 资产授权（两层模型）</strong></p>
+        <ul>
+          <li><strong>角色权限</strong> — 能访问哪些菜单 / API</li>
+          <li><strong>资产授权</strong> — 能操作哪些主机 / 应用 / 作业</li>
+        </ul>
+        <pre><code>用户 → 角色 → 功能权限（pipeline:deploy）
+用户/角色 → 资产授权 → 指定主机列表</code></pre>
+        <blockquote>最小权限：运维人员只见授权范围内的资源</blockquote>
+      </section>
+
+      <section>
+        <h2>4. 安全特性</h2>
+        <ul>
+          <li>HttpOnly Cookie 认证</li>
+          <li>登录失败限流</li>
+          <li>凭证 AES 加密存储</li>
+          <li>SSH 主机密钥校验（可选严格模式）</li>
+          <li>终端危险命令拦截 + 会话录像</li>
+          <li>生产环境弱密钥启动拦截</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>5. Git 发布流水线</h2>
+        <p><strong>prepare → fetch → 编译 → 发布</strong></p>
+        <ul>
+          <li>平台：拉代码、分阶段执行脚本</li>
+          <li>脚本：mvn / npm / docker build、scp/ssh</li>
+          <li>支持 <code>#编译</code> / <code>#发布</code> 分阶段</li>
+          <li>占位符：BUILD_ID、REMOTE_HOSTS、registry_*</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>6. Docker 发布</h2>
+        <ul>
+          <li>Harbor / ACR / TCR 镜像仓库</li>
+          <li>流水线选择 Tag → 自动 SSH 到目标机</li>
+          <li>docker pull + docker run</li>
+        </ul>
+        <blockquote>适用：CI 已构建镜像，运维负责发布</blockquote>
+      </section>
+
+      <section>
+        <h2>7. Web 终端 & 批量作业</h2>
+        <div style="display:flex; gap:2em; text-align:left; font-size:0.85em;">
+          <div style="flex:1">
+            <h3 style="font-size:1em;">Web 终端</h3>
+            <ul>
+              <li>浏览器 SSH / SFTP</li>
+              <li>跳板机、多 Tab</li>
+              <li>会话录像回放</li>
+            </ul>
+          </div>
+          <div style="flex:1">
+            <h3 style="font-size:1em;">批量作业</h3>
+            <ul>
+              <li>多主机并行脚本</li>
+              <li>作业模板</li>
+              <li>实时输出</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>8. 部署架构</h2>
+        <pre><code>浏览器 → Nginx(frontend) → FastAPI(backend)
+                              ↓
+                    PostgreSQL + Redis
+                              ↓
+                         Celery Worker
+                              ↓
+                    SSH → 被管主机 / Git / Harbor</code></pre>
+        <p>生产：Docker Compose 5 容器 · DB/Redis 内网 · 仅 80/443 对外</p>
+      </section>
+
+      <section>
+        <h2>9. 生产部署</h2>
+        <pre><code>cp .env.production.example .env
+# 修改密钥、密码、CORS_ORIGINS
+docker compose -f docker-compose.prod.yml up -d --build</code></pre>
+        <ul>
+          <li>强随机 SECRET_KEY / JWT / AES</li>
+          <li>修改默认管理员密码</li>
+          <li>配置 HTTPS</li>
+        </ul>
+      </section>
+
+      <section>
+        <h2>10. 典型场景</h2>
+        <table>
+          <thead><tr><th>场景</th><th>方案</th></tr></thead>
+          <tbody>
+            <tr><td>Java 多环境发布</td><td>Git 脚本 + scp/ssh</td></tr>
+            <tr><td>容器化应用</td><td>Docker 镜像发布</td></tr>
+            <tr><td>日常巡检</td><td>批量作业模板</td></tr>
+            <tr><td>外包人员</td><td>资产授权限定主机</td></tr>
+            <tr><td>合规审计</td><td>会话录像 + 审计日志</td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <h2>总结</h2>
+        <p><strong>OpsPlatform = CMDB + 发布 + 终端 + 审计 + 权限</strong></p>
+        <ul>
+          <li>一套平台覆盖运维核心场景</li>
+          <li>Docker Compose 快速落地</li>
+          <li>完整文档：使用手册 / 部署文档 / 架构说明</li>
+        </ul>
+        <p class="subtitle">docs/README.md</p>
+      </section>
+
+      <section>
+        <h1>谢谢</h1>
+        <p class="subtitle">演示：使用管理员账号登录体验各模块</p>
+      </section>
+
+    </div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/reveal.js@5.1.0/dist/reveal.js"></script>
+  <script>
+    Reveal.initialize({
+      hash: true,
+      slideNumber: true,
+      transition: 'slide',
+      width: 1280,
+      height: 720,
+    });
+  </script>
+</body>
+</html>

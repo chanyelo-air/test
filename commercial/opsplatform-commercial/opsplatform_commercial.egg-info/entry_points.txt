@@ -1,0 +1,2 @@
+[opsplatform.plugins]
+commercial = opsplatform_commercial.plugin:CommercialPlugin
