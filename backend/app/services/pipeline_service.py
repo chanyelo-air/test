@@ -250,7 +250,9 @@ class PipelineService:
             if not hosts:
                 return self._fail(db, run, "远程发布需绑定 CMDB 子目录或宿主机", on_event)
 
-        local_workdir = resolve_git_workspace(env.git_workdir, app.name, build_id)
+        local_workdir = resolve_git_workspace(
+            env.git_workdir, app.name, env.env_name, build_id
+        )
         remote_hosts = _format_remote_hosts(hosts)
         build_container_image = (getattr(env, "build_container_image", None) or "").strip()
 

@@ -1111,11 +1111,27 @@ def resolve_workdir(base: str, build_id: str) -> Path:
     return base_path / build_id
 
 
-def resolve_git_workspace(git_workdir: str | None, app_name: str, build_id: str) -> Path:
+def _safe_workspace_segment(name: str, *, fallback: str = "default") -> str:
+    text = (name or "").strip() or fallback
+    cleaned = re.sub(r"[^\w.\-]+", "_", text)
+    return cleaned or fallback
+
+
+def resolve_git_workspace(
+    git_workdir: str | None,
+    app_name: str,
+    env_name: str,
+    build_id: str = "",
+) -> Path:
     custom = (git_workdir or "").strip()
     if custom:
         return resolve_workdir(custom, build_id)
-    return BUILD_ROOT / "workspace" / app_name
+    return (
+        BUILD_ROOT
+        / "workspace"
+        / _safe_workspace_segment(app_name, fallback="app")
+        / _safe_workspace_segment(env_name, fallback="env")
+    )
 
 
 def detect_artifact_type(workdir: Path, configured: str, binary_path: str) -> tuple[str, str]:
