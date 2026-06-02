@@ -7,16 +7,16 @@ from datetime import datetime
 
 
 def _name_sort_key(name: str) -> tuple:
-    """将 v1.10、main.5 等拆成可比较的键，用于版本号从高到低排序。"""
+    """将 v1.10、main.5 等拆成可比较的键；数字段与字符串段分类型，避免 int/str 混比报错。"""
     parts = re.split(r"(\d+)", name)
-    key: list = []
+    key: list[tuple[int, int | str]] = []
     for part in parts:
         if not part:
             continue
         if part.isdigit():
-            key.append(int(part))
+            key.append((1, int(part)))
         else:
-            key.append(part.lower())
+            key.append((0, part.lower()))
     return tuple(key)
 
 
