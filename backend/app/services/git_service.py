@@ -97,7 +97,8 @@ def list_remote_refs(
 ) -> list[GitRef]:
     repo = _validate_repo_url(repo_url)
     auth_url = build_authenticated_repo_url(repo, username, password)
-    # ls-remote 仅访问远程引用，无法使用 --sort=-committerdate（需本地 object 数据）
+    # ls-remote 对远程 URL 无法使用 --sort=-committerdate（需本地对象库），
+    # 解析后按版本号规则排序（v1.10 > v1.2、main.12 > main.3）。
     try:
         proc = subprocess.run(
             [
