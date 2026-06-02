@@ -84,12 +84,13 @@ style: |
 
 ## 5. 安全特性
 
-- HttpOnly Cookie 认证，防 XSS 窃取 Token
-- 登录失败限流
-- 凭证 AES 加密存储
+- HttpOnly Cookie 认证 + **CSRF 双提交 Cookie**
+- WebSocket **仅 Cookie** 鉴权（禁止 URL 传 token）
+- 登录失败限流；审批验证码 **8–12 位** + 失败限速
+- Webhook **HTTPS** + 内网 SSRF 拦截
+- 凭证 AES 加密；云/Git/仓库密钥可**跨项目复制**，SSH 私钥/密码不可
 - SSH 主机密钥校验（可选严格模式）
-- 终端危险命令拦截
-- 会话录像与操作审计
+- 终端危险命令拦截、会话录像与操作审计
 - 生产环境弱密钥启动拦截
 
 ---
@@ -136,10 +137,10 @@ docker run -d --name myapp -p 8080:8080 myapp:{image_tag}
 
 ## 8. 发布审批
 
-1. 全局配置 Webhook（企业微信 / 钉钉）
+1. 全局配置 Webhook（企业微信 / 钉钉，**须 HTTPS**）
 2. 任务环境开启「发布审批」
-3. Build 时生成验证码并推送
-4. 审批人输入验证码后发布开始
+3. Build 时生成 **8 位+** 验证码并推送
+4. 审批人输入验证码后发布开始（此前不进 Celery）
 
 > 满足变更管控与双人复核要求
 

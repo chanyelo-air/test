@@ -21,18 +21,30 @@ async function refreshCsrfToken(): Promise<void> {
   await csrfRefreshPromise
 }
 
+function setHeader(config: InternalAxiosRequestConfig, name: string, value: string) {
+  const headers = config.headers
+  if (headers && typeof (headers as { set?: (k: string, v: string) => void }).set === 'function') {
+    ;(headers as { set: (k: string, v: string) => void }).set(name, value)
+  } else {
+    config.headers = { ...(headers as Record<string, string>), [name]: value }
+  }
+}
+
 function attachCsrfHeader(config: InternalAxiosRequestConfig) {
   if (!isUnsafeMethod(config.method)) return
   const csrf = readCsrfCookie()
   if (csrf) {
-    config.headers.set(CSRF_HEADER, csrf)
+    setHeader(config, CSRF_HEADER, csrf)
   }
 }
 
-api.interceptors.request.use((config) => {
+api.interceptors.request.use(async (config) => {
   const projectId = localStorage.getItem('currentProjectId')
   if (projectId) {
-    config.headers.set('X-Project-Id', projectId)
+    setHeader(config, 'X-Project-Id', projectId)
+  }
+  if (isUnsafeMethod(config.method) && !readCsrfCookie() && !config.url?.includes('/auth/csrf')) {
+    await refreshCsrfToken()
   }
   attachCsrfHeader(config)
   return config

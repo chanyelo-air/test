@@ -15,6 +15,15 @@ OpsPlatform 是一套面向运维与研发团队的 **DevOps 运维平台**，�
 | [PPT 源文件（Marp）](./ppt/OpsPlatform介绍.md) | Markdown 幻灯片，可用 Marp 导出 PDF/PPTX |
 | [PPT 文件（PPTX）](./ppt/OpsPlatform介绍.pptx) | 运行脚本自动生成 |
 
+## 版本与变更摘要（近期）
+
+| 类别 | 说明 |
+|------|------|
+| **安全** | CSRF 双提交 Cookie；WebSocket 仅 Cookie 鉴权（禁止 URL 传 token）；Webhook 仅 HTTPS + 内网 SSRF 拦截；审批验证码 8–12 位字母数字 + 失败限速 |
+| **密钥中心** | 云 AK/SK、Git、仓库密钥支持**复制到其他项目**；SSH 私钥/密码不支持跨项目复制；字段支持剪贴板一键复制 |
+| **发布** | 发布审批按**任务环境**配置；Git/镜像 Tag 支持任务级过滤规则 |
+| **运维** | 双层 Nginx 接入、`COOKIE_SECURE`、SQLite 需 `UVICORN_WORKERS=1`、Celery 与 API 进程职责分离 |
+
 ## 推荐阅读顺序
 
 | 角色 | 路径 |
@@ -54,6 +63,14 @@ docker compose -f docker-compose.prod.yml up -d
 默认访问：`http://localhost`（生产）或 `http://localhost:5173`（前端 dev profile）。
 
 首次启动会自动创建管理员账号（见 `.env` 中 `DEFAULT_ADMIN_USERNAME` / `DEFAULT_ADMIN_PASSWORD`），**生产环境务必修改默认密码**。
+
+HTTPS 站点请在 `.env` 设置 `COOKIE_SECURE=true`，并确保 **frontend 与 backend 均为最新构建**（含 CSRF 与密钥复制功能）。
+
+## 冒烟测试（可选）
+
+```bash
+cd backend && python scripts/smoke_test.py
+```
 
 ## 流水线参数速查
 
