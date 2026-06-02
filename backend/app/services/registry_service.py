@@ -12,6 +12,7 @@ import httpx
 
 from app.core.config import settings
 from app.core.crypto import decrypt_secret, encrypt_secret
+from app.services.ref_sort import collect_harbor_tags_from_artifacts, sort_names_newest_first
 from app.models import ImageRegistry, RegistryProvider
 
 
@@ -513,26 +514,24 @@ class RegistryService:
         encoded_repo = quote(repo, safe="")
         url = f"{base}/api/v2.0/projects/{project}/repositories/{encoded_repo}/artifacts"
         user, password = self._harbor_auth(registry)
-        tags: list[str] = []
+        artifacts: list = []
         page = 1
         with httpx.Client(verify=registry.verify_ssl, timeout=15.0) as client:
             while True:
                 resp = client.get(
-                    url, auth=(user, password), params={"page": page, "page_size": 50, "with_tag": True}
+                    url,
+                    auth=(user, password),
+                    params={"page": page, "page_size": 50, "with_tag": True, "sort": "-push_time"},
                 )
                 resp.raise_for_status()
-                artifacts = resp.json()
-                if not artifacts:
+                batch = resp.json()
+                if not batch:
                     break
-                for artifact in artifacts:
-                    for tag_obj in artifact.get("tags") or []:
-                        name = tag_obj.get("name")
-                        if name and name not in tags:
-                            tags.append(name)
-                if len(artifacts) < 50:
+                artifacts.extend(batch)
+                if len(batch) < 50:
                     break
                 page += 1
-        return sorted(tags, reverse=True)
+        return collect_harbor_tags_from_artifacts(artifacts)
 
     def _aliyun_client(self, registry: ImageRegistry):
         try:
@@ -617,7 +616,7 @@ class RegistryService:
         tag_req = cr_models.ListRepoTagRequest(instance_id=registry.instance_id, repo_id=repo_id)
         tag_resp = client.list_repo_tag(tag_req)
         tags = [t.tag for t in (tag_resp.body.images or []) if t.tag]
-        return sorted(set(tags), reverse=True)
+        return sort_names_newest_first(list(dict.fromkeys(tags)))
 
     def _tencent_client(self, registry: ImageRegistry):
         try:
@@ -689,7 +688,7 @@ class RegistryService:
         req.Limit = 100
         resp = client.DescribeImageManifests(req)
         tags = [m.ImageVersion for m in (resp.ManifestList or []) if m.ImageVersion]
-        return sorted(set(tags), reverse=True)
+        return sort_names_newest_first(list(dict.fromkeys(tags)))
 
     def legacy_harbor_search(self, keyword: str, limit: int = 30) -> list[dict[str, Any]]:
         if not settings.harbor_enabled:

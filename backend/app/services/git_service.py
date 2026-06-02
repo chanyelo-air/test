@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.crypto import decrypt_secret
 from app.models import Credential, CredentialType
+from app.services.ref_sort import sort_names_newest_first
 
 _REF_SUFFIX = re.compile(r"\^\{\}$")
 _GIT_ENV = {"GIT_TERMINAL_PROMPT": "0"}
@@ -96,15 +97,44 @@ def list_remote_refs(
 ) -> list[GitRef]:
     repo = _validate_repo_url(repo_url)
     auth_url = build_authenticated_repo_url(repo, username, password)
+    use_version_sort = False
+    ls_remote_cmd = [
+        "git",
+        "-c",
+        "credential.helper=",
+        "ls-remote",
+        "--sort=-committerdate",
+        "--heads",
+        "--tags",
+        auth_url,
+    ]
     try:
         proc = subprocess.run(
-            ["git", "-c", "credential.helper=", "ls-remote", "--heads", "--tags", auth_url],
+            ls_remote_cmd,
             capture_output=True,
             text=True,
             timeout=30,
             check=False,
             env={**os.environ, **_GIT_ENV},
         )
+        if proc.returncode != 0 and "unknown option" in (proc.stderr or "").lower():
+            use_version_sort = True
+            proc = subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "credential.helper=",
+                    "ls-remote",
+                    "--heads",
+                    "--tags",
+                    auth_url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+                env={**os.environ, **_GIT_ENV},
+            )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=500, detail="后端未安装 git，无法查询仓库引用") from exc
     except subprocess.TimeoutExpired as exc:
@@ -118,21 +148,30 @@ def list_remote_refs(
 
     tags: list[str] = []
     branches: list[str] = []
+    seen_tags: set[str] = set()
+    seen_branches: set[str] = set()
     for line in (proc.stdout or "").splitlines():
         parts = line.split("\t")
         if len(parts) != 2:
             continue
         ref = parts[1].strip()
         if ref.startswith("refs/heads/"):
-            branches.append(ref.removeprefix("refs/heads/"))
+            name = ref.removeprefix("refs/heads/")
+            if name not in seen_branches:
+                seen_branches.add(name)
+                branches.append(name)
         elif ref.startswith("refs/tags/"):
             name = ref.removeprefix("refs/tags/")
             if _REF_SUFFIX.search(name):
                 continue
-            tags.append(name)
+            if name not in seen_tags:
+                seen_tags.add(name)
+                tags.append(name)
 
-    tags = sorted(set(tags), reverse=True)
-    branches = sorted(set(branches))
+    if use_version_sort:
+        tags = sort_names_newest_first(tags)
+        branches = sort_names_newest_first(branches)
+
     out: list[GitRef] = [GitRef(name=name, ref_type="tag") for name in tags]
     out.extend(GitRef(name=name, ref_type="branch") for name in branches)
     return out
