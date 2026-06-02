@@ -1005,15 +1005,18 @@ def run_build_script_in_container(
             )
 
     script_text = (
-        "#!/usr/bin/env bash\n"
-        "set -xe\n"
+        "#!/bin/sh\n"
+        "set -eu\n"
         + docker_bootstrap
         + "".join(f"export {key}={shlex.quote(val)}\n" for key, val in env.items())
         + script
         + ("" if script.endswith("\n") else "\n")
     )
 
-    argv = [docker_bin, "run", "--rm", "-i"]
+    # 官方 node/dotnet 等镜像 ENTRYPOINT 会走 node/docker-entrypoint，直接传 bash -s
+    # 会导致 stdin 被 Node 当 JS 执行（SyntaxError: Unexpected identifier 'build'）。
+    shell = "/bin/sh"
+    argv = [docker_bin, "run", "--rm", "-i", "--entrypoint", shell]
     container_name: str | None = None
     if run_id is not None:
         container_name = compile_container_name(run_id)
@@ -1022,7 +1025,7 @@ def run_build_script_in_container(
     argv.extend([*vol_args, *docker_run_args, "-w", container_workdir])
     for key, val in env.items():
         argv.extend(["-e", f"{key}={val}"])
-    argv.extend([image, "bash", "-s"])
+    argv.extend([image, "-s"])
     cmd_display = " ".join(shlex.quote(a) for a in argv) + " <<'SCRIPT'"
     try:
         if on_line:
