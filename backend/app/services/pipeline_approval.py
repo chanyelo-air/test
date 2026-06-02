@@ -29,11 +29,21 @@ class ApprovalWebhookConfig:
     source: str
 
 
+_CODE_ALPHABET = string.digits + string.ascii_uppercase
+_MIN_CODE_LENGTH = 8
+_MAX_CODE_LENGTH = 12
+
+
+def _normalize_code_length(length: int | None) -> int:
+    size = length or settings.pipeline_approval_code_length
+    return max(_MIN_CODE_LENGTH, min(int(size), _MAX_CODE_LENGTH))
+
+
 def generate_verification_code(db: Session | None = None, length: int | None = None) -> str:
     if length is None and db is not None:
-        length = int(get_cached("pipeline_approval_code_length", db) or 6)
-    size = length or settings.pipeline_approval_code_length
-    return "".join(secrets.choice(string.digits) for _ in range(size))
+        length = int(get_cached("pipeline_approval_code_length", db) or _MIN_CODE_LENGTH)
+    size = _normalize_code_length(length)
+    return "".join(secrets.choice(_CODE_ALPHABET) for _ in range(size))
 
 
 def hash_verification_code(code: str) -> str:
@@ -148,12 +158,17 @@ def verify_run_approval_code(run: PipelineRun, code: str) -> None:
         raise PipelineApprovalError("验证码错误")
 
 
-def app_requires_approval(app: App | None) -> bool:
-    return bool(app and app.approval_required)
+def env_requires_approval(env: AppEnv | None) -> bool:
+    return bool(env and getattr(env, "approval_required", False))
 
 
-def ensure_approval_ready(db: Session, app: App) -> None:
-    if not app.approval_required:
+def ensure_approval_ready(db: Session, env: AppEnv) -> None:
+    if not env_requires_approval(env):
         return
     if not global_webhook_configured(db):
-        raise PipelineApprovalError("应用已启用发布审批，请先在「系统管理 → 全局配置」中配置 Webhook")
+        raise PipelineApprovalError("该任务环境已启用发布审批，请先在「系统管理 → 全局配置」中配置 Webhook")
+
+
+def app_requires_approval(app: App | None) -> bool:
+    """已废弃：审批按任务环境配置，保留别名避免旧引用报错。"""
+    return False

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.auth_cookies import read_ws_access_token
@@ -12,7 +12,7 @@ from app.services.terminal_guard import list_dangerous_patterns
 from app.services.terminal_session import SpugSSHSession, get_connectable_hosts
 
 router = APIRouter(prefix="/terminal", tags=["WebTerminal"])
-# Spug 兼容路由: /api/v1/ws/ssh/{id}/?x-token=xxx
+# Spug 兼容路由: /api/v1/ws/ssh/{id}/
 ws_router = APIRouter(tags=["WebTerminal"])
 
 
@@ -21,11 +21,11 @@ class TerminalHostOut(HostOut):
     has_credential: bool = False
 
 
-async def _handle_ssh_websocket(websocket: WebSocket, host_id: int, token: str | None, x_token: str | None):
+async def _handle_ssh_websocket(websocket: WebSocket, host_id: int):
     # Spug 模式：先 accept，再鉴权并推送可读错误
     await websocket.accept()
 
-    access_token = read_ws_access_token(websocket, query_token=token, x_token=x_token)
+    access_token = read_ws_access_token(websocket)
     if not access_token:
         await websocket.send_text("\r\n\x1b[31m用户身份验证失败，请重新登录。\x1b[0m\r\n")
         await websocket.close()
@@ -110,41 +110,21 @@ def get_dangerous_patterns(_: User = Depends(require_permission("terminal:connec
 
 
 @router.websocket("/ws/{host_id}")
-async def terminal_websocket_legacy(
-    websocket: WebSocket,
-    host_id: int,
-    token: str | None = Query(default=None),
-    x_token: str | None = Query(default=None, alias="x-token"),
-):
-    await _handle_ssh_websocket(websocket, host_id, token, x_token)
+async def terminal_websocket_legacy(websocket: WebSocket, host_id: int):
+    await _handle_ssh_websocket(websocket, host_id)
 
 
 @router.websocket("/ws/{host_id}/")
-async def terminal_websocket_legacy_slash(
-    websocket: WebSocket,
-    host_id: int,
-    token: str | None = Query(default=None),
-    x_token: str | None = Query(default=None, alias="x-token"),
-):
-    await _handle_ssh_websocket(websocket, host_id, token, x_token)
+async def terminal_websocket_legacy_slash(websocket: WebSocket, host_id: int):
+    await _handle_ssh_websocket(websocket, host_id)
 
 
 @ws_router.websocket("/ws/ssh/{host_id}")
-async def terminal_websocket_spug(
-    websocket: WebSocket,
-    host_id: int,
-    token: str | None = Query(default=None),
-    x_token: str | None = Query(default=None, alias="x-token"),
-):
-    """Spug 兼容端点: ws://host/api/v1/ws/ssh/{host_id}?x-token=JWT"""
-    await _handle_ssh_websocket(websocket, host_id, token, x_token)
+async def terminal_websocket_spug(websocket: WebSocket, host_id: int):
+    """Web 终端：仅 Cookie 鉴权（/api/v1/ws/ssh/{host_id}）。"""
+    await _handle_ssh_websocket(websocket, host_id)
 
 
 @ws_router.websocket("/ws/ssh/{host_id}/")
-async def terminal_websocket_spug_slash(
-    websocket: WebSocket,
-    host_id: int,
-    token: str | None = Query(default=None),
-    x_token: str | None = Query(default=None, alias="x-token"),
-):
-    await _handle_ssh_websocket(websocket, host_id, token, x_token)
+async def terminal_websocket_spug_slash(websocket: WebSocket, host_id: int):
+    await _handle_ssh_websocket(websocket, host_id)

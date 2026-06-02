@@ -3,9 +3,21 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { registryApi, type ImageRegistry } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import { useProjectStore } from '@/stores/project'
+import CopyTextButton from '@/components/CopyTextButton.vue'
 
 const auth = useAuthStore()
+const projectStore = useProjectStore()
 const canManage = computed(() => auth.hasPermission('registry:manage'))
+
+const copyDialogVisible = ref(false)
+const copySource = ref<ImageRegistry | null>(null)
+const copyTargetIds = ref<number[]>([])
+const copying = ref(false)
+
+const copyTargetOptions = computed(() =>
+  projectStore.projects.filter((p) => p.id !== projectStore.currentProjectId),
+)
 
 const list = ref<ImageRegistry[]>([])
 const dialogVisible = ref(false)
@@ -120,6 +132,32 @@ async function save() {
   }
 }
 
+function openCopyDialog(row: ImageRegistry) {
+  copySource.value = row
+  copyTargetIds.value = []
+  copyDialogVisible.value = true
+}
+
+async function confirmCopy() {
+  if (!copySource.value || !copyTargetIds.value.length) {
+    ElMessage.warning('请选择目标项目')
+    return
+  }
+  copying.value = true
+  try {
+    const { data } = await registryApi.copy(copySource.value.id, {
+      target_project_ids: copyTargetIds.value,
+    })
+    const names = data.items.map((i) => `${i.project_name}→${i.name}`).join('、')
+    ElMessage.success(`已复制到：${names}`)
+    copyDialogVisible.value = false
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '复制失败')
+  } finally {
+    copying.value = false
+  }
+}
+
 async function remove(row: ImageRegistry) {
   await ElMessageBox.confirm(`确定删除仓库密钥「${row.name}」？`, '确认', { type: 'warning' })
   await registryApi.delete(row.id)
@@ -139,7 +177,10 @@ async function test(row: ImageRegistry) {
   }
 }
 
-onMounted(load)
+onMounted(async () => {
+  await projectStore.fetchProjects()
+  await load()
+})
 </script>
 
 <template>
@@ -153,8 +194,23 @@ onMounted(load)
       <el-table-column label="类型" width="120">
         <template #default="{ row }">{{ PROVIDER_LABELS[row.provider] || row.provider }}</template>
       </el-table-column>
-      <el-table-column prop="registry_url" label="仓库地址" min-width="180" />
-      <el-table-column prop="namespace" label="命名空间" width="120" show-overflow-tooltip />
+      <el-table-column label="仓库地址" min-width="200">
+        <template #default="{ row }">
+          <span class="copyable-cell">
+            <span>{{ row.registry_url }}</span>
+            <CopyTextButton :text="row.registry_url" label="仓库地址" />
+          </span>
+        </template>
+      </el-table-column>
+      <el-table-column label="命名空间" width="140">
+        <template #default="{ row }">
+          <span v-if="row.namespace" class="copyable-cell">
+            <span>{{ row.namespace }}</span>
+            <CopyTextButton :text="row.namespace" label="命名空间" />
+          </span>
+          <span v-else>-</span>
+        </template>
+      </el-table-column>
       <el-table-column label="状态" width="80">
         <template #default="{ row }">
           <el-tag :type="row.is_active ? 'success' : 'info'" size="small">
@@ -162,12 +218,13 @@ onMounted(load)
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="canManage" label="操作" width="180" fixed="right">
+      <el-table-column v-if="canManage" label="操作" width="280" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" :loading="testingId === row.id" @click="test(row)">
             测试
           </el-button>
           <el-button link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
+          <el-button link type="primary" size="small" @click="openCopyDialog(row)">复制到其他项目</el-button>
           <el-button link type="danger" size="small" @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
@@ -187,27 +244,39 @@ onMounted(load)
         </el-radio-group>
       </el-form-item>
       <el-form-item label="仓库地址" required>
-        <el-input
-          v-model="form.registry_url"
-          :placeholder="isCloud ? 'registry.cn-hangzhou.aliyuncs.com' : 'https://harbor.example.com'"
-        />
+        <div class="input-with-copy">
+          <el-input
+            v-model="form.registry_url"
+            :placeholder="isCloud ? 'registry.cn-hangzhou.aliyuncs.com' : 'https://harbor.example.com'"
+          />
+          <CopyTextButton :text="form.registry_url" label="仓库地址" />
+        </div>
       </el-form-item>
       <el-form-item label="命名空间">
-        <el-input v-model="form.namespace" :placeholder="NAMESPACE_HINTS[form.provider]" />
+        <div class="input-with-copy">
+          <el-input v-model="form.namespace" :placeholder="NAMESPACE_HINTS[form.provider]" />
+          <CopyTextButton v-if="form.namespace" :text="form.namespace" label="命名空间" />
+        </div>
       </el-form-item>
       <el-form-item label="用户名" required>
-        <el-input
-          v-model="form.username"
-          :placeholder="isCloud ? '控制台获取的镜像仓库登录用户名' : 'Harbor 用户名'"
-        />
+        <div class="input-with-copy">
+          <el-input
+            v-model="form.username"
+            :placeholder="isCloud ? '控制台获取的镜像仓库登录用户名' : 'Harbor 用户名'"
+          />
+          <CopyTextButton :text="form.username" label="用户名" />
+        </div>
       </el-form-item>
       <el-form-item :label="editing ? '密码' : '密码'" :required="!editing">
-        <el-input
-          v-model="form.password"
-          type="password"
-          show-password
-          :placeholder="isCloud ? '控制台获取的镜像仓库登录密码，编辑时留空则不修改' : '编辑时留空则不修改'"
-        />
+        <div class="input-with-copy">
+          <el-input
+            v-model="form.password"
+            type="password"
+            show-password
+            :placeholder="isCloud ? '控制台获取的镜像仓库登录密码，编辑时留空则不修改' : '编辑时留空则不修改'"
+          />
+          <CopyTextButton v-if="form.password" :text="form.password" label="密码" />
+        </div>
       </el-form-item>
       <el-form-item label="校验 SSL">
         <el-switch v-model="form.verify_ssl" />
@@ -221,4 +290,56 @@ onMounted(load)
       <el-button type="primary" @click="save">保存</el-button>
     </template>
   </el-dialog>
+
+  <el-dialog v-model="copyDialogVisible" title="复制仓库密钥到其他项目" width="480px">
+    <p v-if="copySource" class="copy-hint">
+      将复制「<strong>{{ copySource.name }}</strong>」（{{ PROVIDER_LABELS[copySource.provider] || copySource.provider }}）到所选项目。
+    </p>
+    <el-form label-width="90px">
+      <el-form-item label="目标项目" required>
+        <el-select v-model="copyTargetIds" multiple filterable placeholder="选择一个或多个项目" style="width: 100%">
+          <el-option v-for="p in copyTargetOptions" :key="p.id" :label="p.name" :value="p.id" />
+        </el-select>
+        <div v-if="!copyTargetOptions.length" class="form-hint">没有其他可用项目</div>
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="copyDialogVisible = false">取消</el-button>
+      <el-button type="primary" :loading="copying" :disabled="!copyTargetIds.length" @click="confirmCopy">
+        确认复制
+      </el-button>
+    </template>
+  </el-dialog>
 </template>
+
+<style scoped>
+.copy-hint {
+  margin: 0 0 16px;
+  color: var(--el-text-color-secondary);
+  font-size: 14px;
+}
+
+.form-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.copyable-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.input-with-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.input-with-copy .el-input {
+  flex: 1;
+}
+</style>

@@ -179,13 +179,12 @@ const gitRefSelectLabel = computed(() => {
   return deployForm.value.git_ref_type === 'branch' ? '分支' : 'Tag'
 })
 
-const selectedAppApprovalRequired = computed(() => {
+const selectedEnvApprovalRequired = computed(() => {
   const envId = deployForm.value.app_env_id
   if (!envId) return false
   for (const app of apps.value) {
-    if (app.envs?.some((env) => env.id === envId)) {
-      return !!app.approval_required
-    }
+    const env = app.envs?.find((e) => e.id === envId)
+    if (env) return !!env.approval_required
   }
   return false
 })
@@ -220,7 +219,7 @@ const envRunGroups = computed<EnvRunGroup[]>(() => {
         appName: app.name,
         envName: env.env_name,
         label: `${app.name} / ${env.env_name}`,
-        approvalRequired: !!app.approval_required,
+        approvalRequired: !!env.approval_required,
         imageRepo: env.image_repo,
         registryId: env.registry_id,
         deployType: env.deploy_type === 'git' ? 'git' : 'docker',
@@ -513,7 +512,11 @@ async function loadImageTags(imageRepo: string, registryId?: number | null) {
   imageTags.value = []
   deployForm.value.image_tag = ''
   try {
-    const { data } = await pipelineApi.harborTags(imageRepo, registryId ?? undefined)
+    const { data } = await pipelineApi.harborTags(
+      imageRepo,
+      registryId ?? undefined,
+      deployForm.value.app_env_id || undefined,
+    )
     imageTags.value = data.tags || []
     if (data.registry_id && selectedEnv.value) {
       const envOpt = envOptions.value.find((e) => e.value === deployForm.value.app_env_id)
@@ -677,8 +680,8 @@ async function triggerDeploy() {
       ElMessage.warning('请选择有效的 Git Tag 或分支')
       return
     }
-  } else if (!imageTags.value.length) {
-    ElMessage.warning('未获取到可选版本，请确认镜像已推送后点击刷新')
+  } else if (!imageTags.value.some((t) => t === deployForm.value.image_tag)) {
+    ElMessage.warning('请选择有效的镜像版本')
     return
   }
   deploying.value = true
@@ -722,9 +725,9 @@ async function approveRun(run: PipelineRun) {
     const { value } = await ElMessageBox.prompt('请输入 Webhook 收到的验证码', '验证码审批', {
       confirmButtonText: '确认发布',
       cancelButtonText: '取消',
-      inputPlaceholder: '6 位数字验证码',
-      inputPattern: /^\d{4,12}$/,
-      inputErrorMessage: '请输入有效验证码',
+      inputPlaceholder: '8–12 位字母数字验证码',
+      inputPattern: /^[0-9A-Z]{8,12}$/i,
+      inputErrorMessage: '请输入 8–12 位字母或数字验证码',
     })
     approving.value = true
     const { data } = await pipelineApi.approve(projectStore.currentProjectId, run.id, {
@@ -1088,7 +1091,7 @@ onUnmounted(() => {
     class="jenkins-deploy-dialog"
   >
     <el-alert
-      v-if="selectedAppApprovalRequired"
+      v-if="selectedEnvApprovalRequired"
       type="warning"
       :closable="false"
       title="该应用已启用发布审批，提交后将发送 Webhook 验证码"
@@ -1182,7 +1185,7 @@ onUnmounted(() => {
         <el-button v-if="!activeEnvGroup && !envOptions.length" type="primary" @click="goConfigApps">去配置</el-button>
         <el-button v-else type="success" :loading="deploying" @click="triggerDeploy">
           <el-icon class="btn-icon"><Promotion /></el-icon>
-          {{ selectedAppApprovalRequired ? '提交申请' : 'Build' }}
+          {{ selectedEnvApprovalRequired ? '提交申请' : 'Build' }}
         </el-button>
       </div>
     </template>

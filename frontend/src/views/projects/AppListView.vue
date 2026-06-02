@@ -13,10 +13,10 @@ const canManageApp = computed(() => auth.hasPermission('app:manage'))
 const apps = ref<any[]>([])
 const allProjects = ref<any[]>([])
 
-const appForm = ref({ name: '', description: '', approval_required: false })
+const appForm = ref({ name: '', description: '' })
 const appDialogVisible = ref(false)
 const editingApp = ref<any>(null)
-const appDialogForm = ref({ name: '', description: '', approval_required: false })
+const appDialogForm = ref({ name: '', description: '' })
 
 const copyDialogVisible = ref(false)
 const copySourceApp = ref<any>(null)
@@ -56,7 +56,7 @@ async function createApp() {
   }
   await projectApi.createApp(projectStore.currentProjectId, appForm.value)
   ElMessage.success('应用创建成功')
-  appForm.value = { name: '', description: '', approval_required: false }
+  appForm.value = { name: '', description: '' }
   await loadApps()
 }
 
@@ -65,7 +65,6 @@ function openAppDialog(app: any) {
   appDialogForm.value = {
     name: app.name,
     description: app.description || '',
-    approval_required: !!app.approval_required,
   }
   appDialogVisible.value = true
 }
@@ -141,13 +140,6 @@ watch(() => projectStore.currentProjectId, loadApps)
       <el-table :data="apps" stripe row-key="id">
         <el-table-column prop="name" label="应用名" />
         <el-table-column prop="description" label="描述" />
-        <el-table-column label="发布审批" width="100">
-          <template #default="{ row }">
-            <el-tag :type="row.approval_required ? 'warning' : 'info'" size="small">
-              {{ row.approval_required ? '已启用' : '未启用' }}
-            </el-tag>
-          </template>
-        </el-table-column>
         <el-table-column label="任务数" width="80">
           <template #default="{ row }">{{ row.envs?.length || 0 }}</template>
         </el-table-column>
@@ -165,9 +157,6 @@ watch(() => projectStore.currentProjectId, loadApps)
         <el-form :inline="true" :model="appForm">
           <el-form-item label="应用名"><el-input v-model="appForm.name" placeholder="应用名称" /></el-form-item>
           <el-form-item label="描述"><el-input v-model="appForm.description" placeholder="可选" /></el-form-item>
-          <el-form-item label="发布审批">
-            <el-switch v-model="appForm.approval_required" active-text="启用" inactive-text="关闭" />
-          </el-form-item>
           <el-form-item><el-button type="primary" @click="createApp">创建应用</el-button></el-form-item>
         </el-form>
       </template>
@@ -182,9 +171,6 @@ watch(() => projectStore.currentProjectId, loadApps)
       </el-form-item>
       <el-form-item label="描述">
         <el-input v-model="appDialogForm.description" />
-      </el-form-item>
-      <el-form-item label="发布审批">
-        <el-switch v-model="appDialogForm.approval_required" active-text="启用" inactive-text="关闭" />
       </el-form-item>
     </el-form>
     <template #footer>

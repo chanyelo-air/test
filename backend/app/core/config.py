@@ -61,7 +61,7 @@ class Settings(BaseSettings):
     pipeline_lock_ttl_seconds: int = 1800
     pipeline_approval_webhook_url: str = ""
     pipeline_approval_webhook_type: str = "auto"
-    pipeline_approval_code_length: int = 6
+    pipeline_approval_code_length: int = 8
     pipeline_approval_code_ttl_seconds: int = 1800
     pipeline_approval_webhook_timeout_seconds: int = 10
 

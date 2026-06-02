@@ -5,12 +5,21 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1 import api_router
 from app.core.config import settings
+from app.middleware.csrf import CsrfMiddleware
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    import logging
+
+    from app.scripts.migrate import run_light_migrations
     from app.services.cloud_sync_scheduler import start_cloud_sync_scheduler, stop_cloud_sync_scheduler
 
+    logger = logging.getLogger(__name__)
+    try:
+        run_light_migrations()
+    except Exception:
+        logger.exception("数据库轻量迁移失败，部分功能可能不可用")
     start_cloud_sync_scheduler()
     yield
     stop_cloud_sync_scheduler()
@@ -31,6 +40,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(CsrfMiddleware)
 app.include_router(api_router)
 
 

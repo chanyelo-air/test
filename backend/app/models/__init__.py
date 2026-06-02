@@ -301,11 +301,13 @@ class App(Base):
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(128))
     description: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    approval_required: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     project: Mapped[Project] = relationship(back_populates="apps")
-    envs: Mapped[list["AppEnv"]] = relationship(back_populates="app")
+    envs: Mapped[list["AppEnv"]] = relationship(
+        back_populates="app",
+        cascade="all, delete-orphan",
+    )
 
 
 class AppEnv(Base):
@@ -333,6 +335,8 @@ class AppEnv(Base):
     )
     git_workdir: Mapped[str | None] = mapped_column(String(512), nullable=True)
     git_ref_mode: Mapped[str] = mapped_column(String(16), default="both")
+    git_ref_filter: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    image_tag_filter: Mapped[str | None] = mapped_column(String(512), nullable=True)
     build_language: Mapped[str | None] = mapped_column(String(32), nullable=True)
     build_language_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
     auto_install_runtime: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -340,12 +344,19 @@ class AppEnv(Base):
     build_script: Mapped[str | None] = mapped_column(Text, nullable=True)
     publish_target: Mapped[str] = mapped_column(String(16), default="remote")
     publish_mode: Mapped[str] = mapped_column(String(16), default="auto")
+    approval_required: Mapped[bool] = mapped_column(Boolean, default=False)
     binary_artifact_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     deploy_script: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     app: Mapped[App] = relationship(back_populates="envs")
-    hosts: Mapped[list["AppEnvHost"]] = relationship(back_populates="app_env")
-    nodes: Mapped[list["AppEnvNode"]] = relationship(back_populates="app_env")
+    hosts: Mapped[list["AppEnvHost"]] = relationship(
+        back_populates="app_env",
+        cascade="all, delete-orphan",
+    )
+    nodes: Mapped[list["AppEnvNode"]] = relationship(
+        back_populates="app_env",
+        cascade="all, delete-orphan",
+    )
 
 
 class AppEnvHost(Base):

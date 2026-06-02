@@ -52,7 +52,7 @@ DEFAULTS: dict[str, Any] = {
     "terminal_watermark_enabled": False,
     "pipeline_approval_webhook_url": "",
     "pipeline_approval_webhook_type": "auto",
-    "pipeline_approval_code_length": 6,
+    "pipeline_approval_code_length": 8,
     "pipeline_approval_code_ttl_seconds": 1800,
     "pipeline_approval_webhook_timeout_seconds": 10,
     "platform_env_definitions": "",
@@ -153,10 +153,10 @@ SETTING_GROUPS: list[dict[str, Any]] = [
         "title": "发布审批 Webhook",
         "fields": [
             {"key": "pipeline_approval_webhook_url", "label": "Webhook URL",
-             "placeholder": "企业微信/钉钉/自定义地址"},
+             "placeholder": "https://qyapi.weixin.qq.com/...（仅 HTTPS，禁止内网地址）"},
             {"key": "pipeline_approval_webhook_type", "label": "Webhook 类型",
              "type": "select", "options": ["auto", "wecom", "dingtalk", "generic"]},
-            {"key": "pipeline_approval_code_length", "label": "验证码长度", "type": "int"},
+            {"key": "pipeline_approval_code_length", "label": "验证码长度（8–12）", "type": "int"},
             {"key": "pipeline_approval_code_ttl_seconds", "label": "验证码有效期（秒）", "type": "int"},
             {"key": "pipeline_approval_webhook_timeout_seconds", "label": "Webhook 超时（秒）", "type": "int"},
         ],
@@ -228,6 +228,8 @@ def _coerce_value(key: str, raw: Any, field_type: str = "str") -> Any:
         val = int(raw)
         if key == "cloud_sync_auto_interval_minutes":
             return max(5, min(val, 1440))
+        if key == "pipeline_approval_code_length":
+            return max(8, min(val, 12))
         return val
     return str(raw).strip() if isinstance(raw, str) else raw
 
@@ -394,6 +396,13 @@ def update_settings(db: Session, values: dict[str, Any]) -> dict[str, Any]:
             continue
 
         coerced = _coerce_value(key, incoming, meta.get("type", "str"))
+        if key == "pipeline_approval_webhook_url" and coerced:
+            from app.core.url_safety import UnsafeUrlError, assert_safe_webhook_url
+
+            try:
+                coerced = assert_safe_webhook_url(str(coerced))
+            except UnsafeUrlError as exc:
+                raise ValueError(str(exc)) from exc
         encoded, is_secret = _encode_stored(key, coerced)
         row = db_map.get(key)
         if row:

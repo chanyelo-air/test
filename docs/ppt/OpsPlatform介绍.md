@@ -98,10 +98,28 @@ style: |
 
 **流程：** prepare → fetch → 编译 → 发布
 
-- 平台负责：拉代码到 Workspace、执行脚本
-- 用户脚本：Maven/npm/docker build、scp/ssh 部署
-- 支持 `#编译` / `#发布` 分阶段
-- 占位符：`{BUILD_ID}`、`{REMOTE_HOSTS}`、`{registry_*}` 等
+- 平台负责：拉代码到 Workspace、分阶段执行脚本
+- `#编译`：可选 **编译镜像**（node/dotnet SDK 容器）
+- `#发布`：在 Worker 执行（docker push / ssh 部署）
+- 占位符：`{image_tag}`、`{BUILD_ID}`、`{REMOTE_HOSTS}`、`{registry_*}`
+
+---
+
+## 6b. 流水线参数示例
+
+```bash
+#编译
+dotnet publish -c Release -o ./publish
+docker build -t myapp:{image_tag} .
+
+#发布
+docker run -d --name myapp -p 8080:8080 myapp:{image_tag}
+```
+
+| 变量 | 示例 |
+|------|------|
+| `IMAGE_TAG` | `main.5` |
+| `REMOTE_HOSTS` | `web-01:10.0.0.1:22` |
 
 ---
 
@@ -119,7 +137,7 @@ style: |
 ## 8. 发布审批
 
 1. 全局配置 Webhook（企业微信 / 钉钉）
-2. 应用开启「发布审批」
+2. 任务环境开启「发布审批」
 3. Build 时生成验证码并推送
 4. 审批人输入验证码后发布开始
 
@@ -236,6 +254,8 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 ## 17. 路线图（建议）
 
+- [x] 云同步规则与定时同步
+- [x] 流水线取消 + 编译容器自动清理
 - [ ] K8s Helm Chart 部署
 - [ ] 多租户增强
 - [ ] 更多云厂商 CMDB 同步
@@ -250,8 +270,8 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 - 一套平台覆盖运维核心场景
 - Docker Compose 快速落地
-- 安全设计满足生产要求
-- 文档齐全：使用手册 / 部署文档 / 架构说明
+- Git 脚本发布 + 编译容器 + Docker 镜像发布
+- 文档齐全：使用手册 / 部署 / 系统架构 / 流水线参数
 
 ---
 
@@ -259,6 +279,6 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 **文档：** `docs/README.md`
 
-**演示环境：** 使用管理员账号登录后体验各模块
+**流水线参数：** `docs/任务与发布配置说明.md`
 
-**问题反馈：** 联系平台管理员
+**演示环境：** 使用管理员账号登录后体验各模块

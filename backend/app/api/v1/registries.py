@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_project_id
+from app.models import Project, User
 from app.core.crypto import encrypt_secret
 from app.core.database import get_db
 from app.middleware.permissions import require_permission
@@ -15,7 +16,11 @@ from app.schemas import (
     RegistryReposSearchOut,
     RegistryTagsOut,
     RegistryUpdate,
+    SecretCopyBody,
+    SecretCopyItemOut,
+    SecretCopyOut,
 )
+from app.services.auth_engine import auth_engine
 from app.services.registry_service import RegistryServiceError, registry_service
 
 router = APIRouter(prefix="/registries", tags=["镜像仓库"])
@@ -46,6 +51,17 @@ def _build_secret(auth_type: str, secret: str, username: str | None) -> str:
     if not secret.strip():
         raise HTTPException(status_code=400, detail="密码/凭证不能为空")
     return json.dumps({"auth_type": "password", "password": secret})
+
+
+def _unique_registry_name(db: Session, project_id: int, base_name: str) -> str:
+    if not db.query(ImageRegistry).filter(ImageRegistry.project_id == project_id, ImageRegistry.name == base_name).first():
+        return base_name
+    idx = 1
+    while True:
+        candidate = f"{base_name}_copy{idx if idx > 1 else ''}"
+        if not db.query(ImageRegistry).filter(ImageRegistry.project_id == project_id, ImageRegistry.name == candidate).first():
+            return candidate
+        idx += 1
 
 
 def _validate_registry_body(body: RegistryCreate) -> None:
@@ -127,6 +143,57 @@ def update_registry(
     db.commit()
     db.refresh(reg)
     return reg
+
+
+@router.post("/{registry_id}/copy", response_model=SecretCopyOut, status_code=status.HTTP_201_CREATED)
+def copy_registry(
+    registry_id: int,
+    body: SecretCopyBody,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    user: User = Depends(require_permission("registry:manage")),
+):
+    source = _get_registry(db, project_id, registry_id)
+    if not body.target_project_ids:
+        raise HTTPException(status_code=400, detail="请选择目标项目")
+
+    items: list[SecretCopyItemOut] = []
+    for target_id in dict.fromkeys(body.target_project_ids):
+        if target_id == project_id:
+            continue
+        target = db.query(Project).filter(Project.id == target_id, Project.is_active.is_(True)).first()
+        if not target:
+            raise HTTPException(status_code=404, detail=f"目标项目 {target_id} 不存在或已停用")
+        if not auth_engine.is_project_member(db, user, target_id):
+            raise HTTPException(status_code=403, detail=f"非项目「{target.name}」成员，无法复制")
+        copied = ImageRegistry(
+            project_id=target.id,
+            name=_unique_registry_name(db, target.id, source.name),
+            provider=source.provider,
+            registry_url=source.registry_url,
+            namespace=source.namespace,
+            instance_id=source.instance_id,
+            region=source.region,
+            username=source.username,
+            encrypted_payload=source.encrypted_payload,
+            verify_ssl=source.verify_ssl,
+            is_active=source.is_active,
+            description=source.description,
+        )
+        db.add(copied)
+        db.flush()
+        items.append(
+            SecretCopyItemOut(
+                project_id=target.id,
+                project_name=target.name,
+                id=copied.id,
+                name=copied.name,
+            )
+        )
+    if not items:
+        raise HTTPException(status_code=400, detail="请选择其他项目作为复制目标")
+    db.commit()
+    return SecretCopyOut(items=items)
 
 
 @router.delete("/{registry_id}", response_model=MessageOut)

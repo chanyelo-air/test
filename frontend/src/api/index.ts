@@ -1,5 +1,16 @@
 import api from './http'
 
+export interface SecretCopyItem {
+  project_id: number
+  project_name: string
+  id: number
+  name: string
+}
+
+export interface SecretCopyResult {
+  items: SecretCopyItem[]
+}
+
 export interface LoginPayload {
   username: string
   password: string
@@ -43,6 +54,8 @@ export interface AppEnv {
   git_credential_name?: string | null
   git_workdir?: string | null
   git_ref_mode?: 'tag' | 'branch' | 'both'
+  git_ref_filter?: string | null
+  image_tag_filter?: string | null
   build_language?: string | null
   build_language_version?: string | null
   auto_install_runtime?: boolean
@@ -50,6 +63,7 @@ export interface AppEnv {
   build_container_image?: string | null
   publish_target?: 'local' | 'remote'
   publish_mode?: 'auto' | 'binary' | 'docker'
+  approval_required?: boolean
   binary_artifact_path?: string | null
   deploy_script?: string | null
   container_port?: number
@@ -69,7 +83,6 @@ export interface AppWithEnvs {
   project_id: number
   name: string
   description?: string
-  approval_required?: boolean
   created_at: string
   envs: AppEnv[]
 }
@@ -103,6 +116,7 @@ export interface PipelineRun {
 }
 
 export const authApi = {
+  fetchCsrf: () => api.get<{ csrf_token: string }>('/auth/csrf'),
   login: (data: LoginPayload) => api.post('/auth/login', data),
   logout: () => api.post('/auth/logout'),
   me: () => api.get<UserInfo>('/auth/me'),
@@ -183,6 +197,8 @@ export const cmdbApi = {
   updateCredential: (credId: number, data: object) => api.put(`/cmdb/credentials/${credId}`, data),
   validateCredential: (data: object) => api.post('/cmdb/credentials/validate', data),
   deleteCredential: (credId: number) => api.delete(`/cmdb/credentials/${credId}`),
+  copyCredential: (credId: number, data: { target_project_ids: number[] }) =>
+    api.post<SecretCopyResult>(`/cmdb/credentials/${credId}/copy`, data),
   cloudRegions: () => api.get<{ aliyun: string[]; tencent: string[] }>('/cmdb/cloud/regions'),
   syncAliyun: (data: { credential_id: number; region: string; node_id: number }) =>
     api.post<CmdbSyncResult>('/cmdb/sync/aliyun', data),
@@ -339,6 +355,7 @@ export const rbacApi = {
   users: () => api.get<RbacUser[]>('/rbac/users'),
   createUser: (data: object) => api.post<RbacUser>('/rbac/users', data),
   updateUser: (id: number, data: object) => api.put<RbacUser>(`/rbac/users/${id}`, data),
+  deleteUser: (id: number) => api.delete<{ message: string }>(`/rbac/users/${id}`),
   roles: () => api.get<RbacRole[]>('/rbac/roles'),
   createRole: (data: object) => api.post<RbacRole>('/rbac/roles', data),
   updateRole: (id: number, data: object) => api.put<RbacRole>(`/rbac/roles/${id}`, data),
@@ -365,6 +382,8 @@ export const registryApi = {
   update: (id: number, data: object) => api.put<ImageRegistry>(`/registries/${id}`, data),
   delete: (id: number) => api.delete(`/registries/${id}`),
   test: (id: number) => api.post<{ message: string }>(`/registries/${id}/test`),
+  copy: (id: number, data: { target_project_ids: number[] }) =>
+    api.post<SecretCopyResult>(`/registries/${id}/copy`, data),
   searchRepos: (q: string, registryId?: number) =>
     api.get<{ keyword: string; repositories: RegistryRepoItem[] }>('/registries/search/repos', {
       params: { q, registry_id: registryId },
@@ -445,17 +464,28 @@ export const pipelineApi = {
       params: { project_id: projectId },
       timeout: 60000,
     }),
-  harborTags: (imageRepo: string, registryId?: number) =>
+  harborTags: (imageRepo: string, registryId?: number, appEnvId?: number, q?: string) =>
     api.get<{ tags: string[]; harbor_enabled: boolean; registry_id?: number | null }>(
       '/pipeline/harbor/tags',
       {
-        params: { image_repo: imageRepo, registry_id: registryId },
+        params: {
+          image_repo: imageRepo,
+          registry_id: registryId,
+          app_env_id: appEnvId,
+          q: q?.trim() || undefined,
+        },
       },
     ),
-  gitRefs: (projectId: number, appEnvId: number) =>
+  gitRefs: (projectId: number, appEnvId: number, q?: string) =>
     api.get<{ repo_url: string; refs: Array<{ name: string; ref_type: 'tag' | 'branch' }> }>(
       '/pipeline/git/refs',
-      { params: { project_id: projectId, app_env_id: appEnvId } },
+      {
+        params: {
+          project_id: projectId,
+          app_env_id: appEnvId,
+          q: q?.trim() || undefined,
+        },
+      },
     ),
   buildLanguages: () =>
     api.get<{ platform: Record<string, string>; languages: Record<string, string[]> }>(

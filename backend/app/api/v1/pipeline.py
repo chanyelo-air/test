@@ -27,13 +27,19 @@ from app.schemas import (
 from app.services.auth_engine import auth_engine
 from app.services.build_runner_service import LANGUAGE_VERSIONS, detect_platform
 from app.services.git_service import list_remote_refs, resolve_git_auth
+from app.services.ref_filter import assert_name_allowed, filter_names
 from app.services.harbor_service import harbor_service
 from app.services.registry_service import RegistryServiceError, registry_service
+from app.services.approval_rate_limit import (
+    clear_approval_failures,
+    is_approval_allowed,
+    record_approval_failure,
+)
 from app.services.pipeline_approval import (
     PipelineApprovalError,
-    app_requires_approval,
     assign_verification_code,
     ensure_approval_ready,
+    env_requires_approval,
     send_approval_webhook,
     verify_run_approval_code,
 )
@@ -385,6 +391,7 @@ def list_build_languages(
 def list_git_refs(
     app_env_id: int = Query(...),
     project_id: int = Query(...),
+    q: str | None = Query(default=None, description="按名称关键字过滤"),
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("pipeline:deploy")),
 ):
@@ -412,6 +419,13 @@ def list_git_refs(
         refs = [item for item in refs if item.ref_type == "tag"]
     elif ref_mode == "branch":
         refs = [item for item in refs if item.ref_type == "branch"]
+    git_filter = getattr(env, "git_ref_filter", None)
+    if git_filter:
+        allowed = set(filter_names([item.name for item in refs], git_filter))
+        refs = [item for item in refs if item.name in allowed]
+    if q := (q or "").strip():
+        q_lower = q.lower()
+        refs = [item for item in refs if q_lower in item.name.lower()]
     return GitRefsOut(
         repo_url=repo_url,
         refs=[{"name": item.name, "ref_type": item.ref_type} for item in refs],
@@ -422,6 +436,8 @@ def list_git_refs(
 def list_harbor_tags(
     image_repo: str = Query(..., min_length=1),
     registry_id: int | None = Query(default=None),
+    app_env_id: int | None = Query(default=None),
+    q: str | None = Query(default=None, description="按名称关键字过滤"),
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
     _: User = Depends(require_permission("pipeline:deploy")),
@@ -456,6 +472,15 @@ def list_harbor_tags(
             enabled = True
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Harbor 查询失败: {exc}") from exc
+    if app_env_id is not None:
+        env = db.query(AppEnv).filter(AppEnv.id == app_env_id).first()
+        if env:
+            tag_filter = getattr(env, "image_tag_filter", None)
+            if tag_filter:
+                tags = filter_names(tags, tag_filter)
+    if q := (q or "").strip():
+        q_lower = q.lower()
+        tags = [t for t in tags if q_lower in t.lower()]
     return HarborTagsOut(
         image_repo=image_repo,
         tags=tags,
@@ -575,6 +600,14 @@ def trigger_pipeline(
             raise HTTPException(status_code=400, detail="该任务仅允许分支发布")
         if not (body.image_tag or "").strip():
             raise HTTPException(status_code=400, detail="请选择 Git Tag 或分支")
+        try:
+            assert_name_allowed(
+                body.image_tag.strip(),
+                getattr(env, "git_ref_filter", None),
+                label="Git 引用",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         publish_target = (getattr(env, "publish_target", None) or "remote").strip().lower()
         if publish_target == "remote":
             from app.services.app_env_service import resolve_env_hosts
@@ -583,6 +616,17 @@ def trigger_pipeline(
                 raise HTTPException(status_code=400, detail="远程发布需绑定 CMDB 子目录或宿主机")
     elif not env.image_repo:
         raise HTTPException(status_code=400, detail="任务未配置镜像仓库")
+    else:
+        if not (body.image_tag or "").strip():
+            raise HTTPException(status_code=400, detail="请选择镜像版本")
+        try:
+            assert_name_allowed(
+                body.image_tag.strip(),
+                getattr(env, "image_tag_filter", None),
+                label="镜像 Tag",
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if is_pipeline_locked(project_id, app.id):
         raise HTTPException(status_code=409, detail="该应用正在发布中，请稍后再试")
@@ -608,21 +652,21 @@ def trigger_pipeline(
         db.query(PipelineRun)
         .filter(
             PipelineRun.project_id == project_id,
-            PipelineRun.app_id == app.id,
+            PipelineRun.app_env_id == env.id,
             PipelineRun.status == "pending_approval",
         )
         .first()
     )
     if pending:
-        raise HTTPException(status_code=409, detail="该应用已有待审批的发布单，请先处理")
+        raise HTTPException(status_code=409, detail="该任务环境已有待审批的发布单，请先处理")
 
     # 镜像 Tag 已在加载列表时校验；触发时不再重复请求仓库，避免接口超时。
     try:
-        ensure_approval_ready(db, app)
+        ensure_approval_ready(db, env)
     except PipelineApprovalError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    needs_approval = app_requires_approval(app)
+    needs_approval = env_requires_approval(env)
     build_number = _next_build_number(db, env.id)
     build_id = str(build_number) if deploy_type == "git" else None
     run = PipelineRun(
@@ -706,10 +750,17 @@ def approve_pipeline(
     _require_run_view(db, user, run)
     if run.status != "pending_approval":
         raise HTTPException(status_code=409, detail="该发布单不在待审批状态")
+    if not is_approval_allowed(run_id, user.id):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="验证码尝试过多，请稍后再试",
+        )
     try:
         verify_run_approval_code(run, body.verification_code)
     except PipelineApprovalError as exc:
+        record_approval_failure(run_id, user.id)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    clear_approval_failures(run_id, user.id)
     if is_pipeline_locked(project_id, run.app_id):
         raise HTTPException(status_code=409, detail="该应用正在发布中，请稍后再试")
 
@@ -823,10 +874,9 @@ async def pipeline_websocket(
     websocket: WebSocket,
     run_id: int,
     project_id: int = Query(...),
-    token: str | None = Query(default=None),
 ):
     await websocket.accept()
-    access_token = read_ws_access_token(websocket, query_token=token)
+    access_token = read_ws_access_token(websocket)
     if not access_token:
         await websocket.close(code=4401)
         return

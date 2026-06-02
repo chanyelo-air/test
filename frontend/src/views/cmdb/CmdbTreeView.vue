@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { cmdbApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
@@ -7,6 +8,7 @@ import { openTerminalWindow } from '@/utils/openTerminalWindow'
 import type { TerminalHost } from '@/utils/terminal'
 
 const auth = useAuthStore()
+const router = useRouter()
 const canManage = computed(() => auth.hasPermission('cmdb:manage'))
 const canAccessHost = computed(() => auth.hasPermission('terminal:connect'))
 
@@ -49,6 +51,26 @@ const selectedHosts = ref<any[]>([])
 
 const importInput = ref<HTMLInputElement | null>(null)
 const importLoading = ref(false)
+
+const cloudRegions = ref<{ aliyun: string[]; tencent: string[] }>({ aliyun: [], tencent: [] })
+const syncDialogVisible = ref(false)
+const syncProvider = ref<'aliyun' | 'tencent'>('aliyun')
+const syncLoading = ref(false)
+const syncForm = ref({
+  node_id: null as number | null,
+  credential_id: null as number | null,
+  region: '',
+})
+
+const cloudCredentials = computed(() =>
+  credentials.value.filter(
+    (c) => c.cred_type === 'cloud_aksk' && (!c.description || c.description === syncProvider.value),
+  ),
+)
+
+const regionOptions = computed(() =>
+  syncProvider.value === 'aliyun' ? cloudRegions.value.aliyun : cloudRegions.value.tencent,
+)
 
 const SOURCE_LABELS: Record<string, string> = {
   aliyun: '阿里云',
@@ -388,6 +410,75 @@ function downloadBlob(blob: Blob, filename: string) {
   URL.revokeObjectURL(url)
 }
 
+async function loadCloudRegions() {
+  try {
+    const { data } = await cmdbApi.cloudRegions()
+    cloudRegions.value = data
+  } catch {
+    cloudRegions.value = { aliyun: [], tencent: [] }
+  }
+}
+
+function openSyncDialog() {
+  if (!flatNodes.value.length) {
+    ElMessage.warning('请先在左侧创建资产分组')
+    return
+  }
+  syncProvider.value = 'aliyun'
+  syncForm.value = {
+    node_id: currentNode.value?.id ?? flatNodes.value[0]?.id ?? null,
+    credential_id: cloudCredentials.value[0]?.id ?? null,
+    region: regionOptions.value[0] || '',
+  }
+  syncDialogVisible.value = true
+}
+
+function onSyncProviderChange() {
+  syncForm.value.credential_id = cloudCredentials.value[0]?.id ?? null
+  syncForm.value.region = regionOptions.value[0] || ''
+}
+
+async function submitCloudSync() {
+  const { node_id, credential_id, region } = syncForm.value
+  if (!node_id) {
+    ElMessage.warning('请选择同步到的资产分组')
+    return
+  }
+  if (!credential_id) {
+    ElMessage.warning('请先在密钥中心添加对应云厂商的云 AK/SK 凭证')
+    return
+  }
+  if (!region) {
+    ElMessage.warning('请选择区域')
+    return
+  }
+  syncLoading.value = true
+  try {
+    const payload = { credential_id, region, node_id }
+    const { data } =
+      syncProvider.value === 'aliyun'
+        ? await cmdbApi.syncAliyun(payload)
+        : await cmdbApi.syncTencent(payload)
+    const errHint = data.errors.length ? `，${data.errors.length} 条失败` : ''
+    ElMessage.success(
+      `同步完成：拉取 ${data.total_fetched}，新增 ${data.created}，更新 ${data.updated}${errHint}`,
+    )
+    if (data.errors.length) {
+      ElMessageBox.alert(data.errors.slice(0, 10).join('\n'), '同步详情', { type: 'warning' })
+    }
+    syncDialogVisible.value = false
+    await refreshHosts()
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '同步失败')
+  } finally {
+    syncLoading.value = false
+  }
+}
+
+function goSyncRulesSettings() {
+  router.push({ path: '/system/settings', query: { tab: 'cmdb' } })
+}
+
 async function downloadTemplate() {
   try {
     const blob = await cmdbApi.downloadImportTemplate()
@@ -398,7 +489,7 @@ async function downloadTemplate() {
 }
 
 onMounted(async () => {
-  await Promise.all([loadTree(), loadCredentials(), loadJumpHosts(), loadAllHosts()])
+  await Promise.all([loadTree(), loadCredentials(), loadJumpHosts(), loadAllHosts(), loadCloudRegions()])
 })
 </script>
 
@@ -449,6 +540,8 @@ onMounted(async () => {
             <span>{{ hostListTitle }}</span>
             <div class="header-actions">
               <template v-if="canManage">
+                <el-button size="small" @click="openSyncDialog">手动同步</el-button>
+                <el-button link type="primary" size="small" @click="goSyncRulesSettings">同步规则</el-button>
                 <el-button v-if="currentNode" size="small" :loading="importLoading" @click="triggerImport">导入 Excel</el-button>
                 <el-button link type="primary" size="small" @click="downloadTemplate">下载模板</el-button>
                 <el-button type="primary" size="small" @click="openHostDialog()">添加主机</el-button>
@@ -641,6 +734,42 @@ onMounted(async () => {
       <el-button type="primary" :loading="moving" @click="confirmMoveHosts">确认移动</el-button>
     </template>
   </el-dialog>
+
+  <el-dialog v-model="syncDialogVisible" title="手动同步云主机" width="520px" @closed="syncLoading = false">
+    <p class="sync-hint">
+      一次性从阿里云/腾讯云拉取 ECS/CVM 到指定分组。定时自动同步请在
+      <el-button link type="primary" @click="goSyncRulesSettings">系统设置 → CMDB 云同步</el-button>
+      中配置规则。
+    </p>
+    <el-form label-width="100px">
+      <el-form-item label="云厂商" required>
+        <el-radio-group v-model="syncProvider" @change="onSyncProviderChange">
+          <el-radio value="aliyun">阿里云</el-radio>
+          <el-radio value="tencent">腾讯云</el-radio>
+        </el-radio-group>
+      </el-form-item>
+      <el-form-item label="目标分组" required>
+        <el-select v-model="syncForm.node_id" filterable placeholder="同步到哪个目录" style="width: 100%">
+          <el-option v-for="n in flatNodes" :key="n.id" :label="n.label" :value="n.id" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="云凭证" required>
+        <el-select v-model="syncForm.credential_id" filterable placeholder="云 AK/SK" style="width: 100%">
+          <el-option v-for="c in cloudCredentials" :key="c.id" :label="c.name" :value="c.id" />
+        </el-select>
+        <div v-if="!cloudCredentials.length" class="form-hint">请先在密钥中心添加「云 AK/SK」凭证</div>
+      </el-form-item>
+      <el-form-item label="区域" required>
+        <el-select v-model="syncForm.region" filterable placeholder="选择区域" style="width: 100%">
+          <el-option v-for="r in regionOptions" :key="r" :label="r" :value="r" />
+        </el-select>
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="syncDialogVisible = false">取消</el-button>
+      <el-button type="primary" :loading="syncLoading" @click="submitCloudSync">开始同步</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -671,6 +800,7 @@ onMounted(async () => {
 .stats-row { margin-bottom: 16px; }
 .toolbar { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
 .move-hint { margin: 0 0 16px; font-size: 14px; color: var(--el-text-color-regular); }
+.sync-hint { margin: 0 0 16px; font-size: 13px; color: var(--op-text-secondary); line-height: 1.6; }
 .mini-stat {
   background: #f8fafc;
   border: 1px solid var(--op-border);

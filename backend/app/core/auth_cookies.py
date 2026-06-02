@@ -39,11 +39,7 @@ def read_access_token(request: Request) -> str | None:
     return token.strip() if token else None
 
 
-def read_ws_access_token(websocket, *, query_token: str | None = None, x_token: str | None = None) -> str | None:
-    """WebSocket：优先 Cookie，兼容旧版 query 传参（deprecated）。"""
-    if x_token:
-        return x_token
-    if query_token:
-        return query_token
+def read_ws_access_token(websocket) -> str | None:
+    """WebSocket 仅使用 HttpOnly 登录 Cookie 鉴权（禁止 query/header 传 token）。"""
     token = websocket.cookies.get(ACCESS_TOKEN_COOKIE)
     return token.strip() if token else None

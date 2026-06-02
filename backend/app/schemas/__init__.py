@@ -9,6 +9,10 @@ class Token(BaseModel):
     token_type: str = "bearer"
 
 
+class CsrfTokenOut(BaseModel):
+    csrf_token: str
+
+
 class TokenPayload(BaseModel):
     sub: str
 
@@ -149,6 +153,21 @@ class CredentialOut(BaseModel):
     created_at: datetime
 
 
+class SecretCopyBody(BaseModel):
+    target_project_ids: list[int]
+
+
+class SecretCopyItemOut(BaseModel):
+    project_id: int
+    project_name: str
+    id: int
+    name: str
+
+
+class SecretCopyOut(BaseModel):
+    items: list[SecretCopyItemOut]
+
+
 class HostCreate(BaseModel):
     node_id: int
     name: str
@@ -278,13 +297,11 @@ class ProjectMemberCreate(BaseModel):
 class AppCreate(BaseModel):
     name: str
     description: str | None = None
-    approval_required: bool = False
 
 
 class AppUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
-    approval_required: bool | None = None
 
 
 class AppCopyBody(BaseModel):
@@ -309,7 +326,6 @@ class AppOut(BaseModel):
     project_id: int
     name: str
     description: str | None
-    approval_required: bool = False
     created_at: datetime
 
 
@@ -322,6 +338,8 @@ class AppEnvCreate(BaseModel):
     git_credential_id: int | None = None
     git_workdir: str | None = None
     git_ref_mode: str = "both"
+    git_ref_filter: str | None = None
+    image_tag_filter: str | None = None
     build_language: str | None = None
     build_language_version: str | None = None
     auto_install_runtime: bool = True
@@ -329,6 +347,7 @@ class AppEnvCreate(BaseModel):
     build_script: str | None = None
     publish_target: str = "remote"
     publish_mode: str = "auto"
+    approval_required: bool = False
     binary_artifact_path: str | None = None
     deploy_script: str | None = None
     container_port: int | None = None
@@ -357,6 +376,8 @@ class AppEnvOut(BaseModel):
     git_credential_name: str | None = None
     git_workdir: str | None = None
     git_ref_mode: str = "both"
+    git_ref_filter: str | None = None
+    image_tag_filter: str | None = None
     build_language: str | None = None
     build_language_version: str | None = None
     auto_install_runtime: bool = True
@@ -364,6 +385,7 @@ class AppEnvOut(BaseModel):
     build_script: str | None = None
     publish_target: str = "remote"
     publish_mode: str = "auto"
+    approval_required: bool = False
     binary_artifact_path: str | None = None
     deploy_script: str | None = None
     container_port: int | None
@@ -386,6 +408,8 @@ class AppEnvUpdate(BaseModel):
     git_credential_id: int | None = None
     git_workdir: str | None = None
     git_ref_mode: str | None = None
+    git_ref_filter: str | None = None
+    image_tag_filter: str | None = None
     build_language: str | None = None
     build_language_version: str | None = None
     auto_install_runtime: bool | None = None
@@ -393,6 +417,7 @@ class AppEnvUpdate(BaseModel):
     build_script: str | None = None
     publish_target: str | None = None
     publish_mode: str | None = None
+    approval_required: bool | None = None
     binary_artifact_path: str | None = None
     deploy_script: str | None = None
     container_port: int | None = None
@@ -432,7 +457,7 @@ class GitRefsOut(BaseModel):
 
 
 class PipelineApprovalBody(BaseModel):
-    verification_code: str = Field(..., min_length=4, max_length=12)
+    verification_code: str = Field(..., min_length=8, max_length=12)
     comment: str | None = None
 
 

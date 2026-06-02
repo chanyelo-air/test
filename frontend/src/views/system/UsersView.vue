@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { rbacApi, type RbacRole, type RbacUser } from '@/api'
@@ -28,6 +28,12 @@ const form = ref({
 })
 
 const canManage = computed(() => auth.hasPermission('user:manage'))
+
+const isLocalUser = computed(
+  () => !editingUser.value || editingUser.value.auth_source === 'local',
+)
+
+const editingIsSuperuser = computed(() => !!editingUser.value?.is_superuser)
 
 const stats = computed(() => ({
   total: users.value.length,
@@ -94,6 +100,28 @@ function openDialog(user?: RbacUser) {
   dialogVisible.value = true
 }
 
+function canDeleteUser(user: RbacUser) {
+  if (user.is_superuser) return false
+  if (user.id === auth.user?.id) return false
+  return true
+}
+
+async function removeUser(user: RbacUser) {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除用户「${user.username}」？删除后不可恢复。`,
+      '删除用户',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+    await rbacApi.deleteUser(user.id)
+    ElMessage.success('用户已删除')
+    await load()
+  } catch (e: any) {
+    if (e === 'cancel' || e === 'close') return
+    ElMessage.error(e?.response?.data?.detail || '删除失败')
+  }
+}
+
 async function save() {
   if (!form.value.username.trim()) {
     ElMessage.warning('请填写用户名')
@@ -101,6 +129,14 @@ async function save() {
   }
   if (!editingUser.value && form.value.password.length < 6) {
     ElMessage.warning('新用户密码至少 6 位')
+    return
+  }
+  if (editingUser.value && form.value.password && form.value.password.length < 6) {
+    ElMessage.warning('新密码至少 6 位')
+    return
+  }
+  if (editingUser.value && form.value.password && editingUser.value.auth_source !== 'local') {
+    ElMessage.warning('LDAP 用户请在目录服务中修改密码')
     return
   }
   const payload: Record<string, unknown> = {
@@ -230,9 +266,17 @@ onMounted(load)
         <el-table-column label="创建时间" width="170">
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
-        <el-table-column v-if="canManage" label="操作" width="88" fixed="right">
+        <el-table-column v-if="canManage" label="操作" width="140" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" :disabled="row.is_superuser" @click="openDialog(row)">编辑</el-button>
+            <el-button link type="primary" @click="openDialog(row)">编辑</el-button>
+            <el-button
+              link
+              type="danger"
+              :disabled="!canDeleteUser(row)"
+              @click="removeUser(row)"
+            >
+              删除
+            </el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -244,13 +288,18 @@ onMounted(load)
       <el-form-item label="用户名" required>
         <el-input v-model="form.username" :disabled="!!editingUser" placeholder="登录账号" />
       </el-form-item>
-      <el-form-item :label="editingUser ? '新密码' : '密码'" :required="!editingUser">
+      <el-form-item v-if="!editingUser || isLocalUser" :label="editingUser ? '重置密码' : '密码'" :required="!editingUser">
         <el-input
           v-model="form.password"
           type="password"
           show-password
-          :placeholder="editingUser ? '留空表示不修改' : '至少 6 位'"
+          autocomplete="new-password"
+          :placeholder="editingUser ? '填写新密码并保存即可重置（留空不修改）' : '至少 6 位'"
         />
+        <p v-if="editingUser" class="field-hint">管理员可为本地用户重置登录密码。</p>
+      </el-form-item>
+      <el-form-item v-else-if="editingUser" label="密码">
+        <span class="text-muted">LDAP 用户请在目录服务中修改密码</span>
       </el-form-item>
       <el-form-item label="显示名">
         <el-input v-model="form.display_name" placeholder="可选" />
@@ -258,13 +307,17 @@ onMounted(load)
       <el-form-item label="邮箱">
         <el-input v-model="form.email" placeholder="可选" />
       </el-form-item>
-      <el-form-item label="角色">
+      <el-form-item v-if="!editingIsSuperuser" label="角色">
         <el-select v-model="form.role_ids" multiple placeholder="选择角色" style="width: 100%">
           <el-option v-for="r in roles" :key="r.id" :label="r.name" :value="r.id" />
         </el-select>
       </el-form-item>
+      <el-form-item v-else label="角色">
+        <span class="text-muted">超级管理员拥有全部权限，无需分配角色</span>
+      </el-form-item>
       <el-form-item label="启用">
-        <el-switch v-model="form.is_active" />
+        <el-switch v-model="form.is_active" :disabled="editingIsSuperuser" />
+        <span v-if="editingIsSuperuser" class="text-muted field-inline-hint">超级管理员不可禁用</span>
       </el-form-item>
     </el-form>
     <template #footer>
@@ -306,5 +359,16 @@ onMounted(load)
 .text-muted {
   color: var(--op-text-muted);
   font-size: 13px;
+}
+
+.field-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.field-inline-hint {
+  margin-left: 10px;
+  font-size: 12px;
 }
 </style>

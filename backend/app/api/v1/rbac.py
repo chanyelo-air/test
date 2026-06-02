@@ -5,8 +5,21 @@ from app.api.deps import get_current_superuser, get_current_user
 from app.core.database import get_db
 from app.core.security import get_password_hash
 from app.middleware.permissions import require_permission
-from app.models import Permission, Role, RolePermission, User, UserRole
+from app.models import (
+    AssetGrant,
+    GranteeType,
+    JobRun,
+    JobTemplate,
+    Permission,
+    PipelineRun,
+    Role,
+    RolePermission,
+    User,
+    UserRole,
+    AuthSource,
+)
 from app.schemas import (
+    MessageOut,
     PermissionOut,
     RoleCreate,
     RoleOut,
@@ -157,10 +170,14 @@ def update_user(
     if body.display_name is not None:
         user.display_name = body.display_name
     if body.is_active is not None:
+        if user.is_superuser and not body.is_active:
+            raise HTTPException(status_code=400, detail="不能禁用超级管理员")
         user.is_active = body.is_active
     if body.password:
+        if user.auth_source != AuthSource.LOCAL:
+            raise HTTPException(status_code=400, detail="LDAP 用户请在目录服务中修改密码")
         user.hashed_password = get_password_hash(body.password)
-    if body.role_ids is not None:
+    if body.role_ids is not None and not user.is_superuser:
         db.query(UserRole).filter(UserRole.user_id == user_id).delete()
         for rid in body.role_ids:
             db.add(UserRole(user_id=user_id, role_id=rid))
@@ -172,3 +189,41 @@ def update_user(
         .first()
     )
     return _user_out(user)
+
+
+@router.delete("/users/{user_id}", response_model=MessageOut)
+def delete_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_permission("user:manage")),
+):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="用户不存在")
+    if user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="不能删除当前登录账号")
+    if user.is_superuser:
+        raise HTTPException(status_code=400, detail="不能删除超级管理员账号")
+    if db.query(PipelineRun).filter(PipelineRun.triggered_by == user_id).first():
+        raise HTTPException(
+            status_code=400,
+            detail="该用户有关联发布记录，请禁用账号而非删除",
+        )
+    if db.query(JobRun).filter(JobRun.triggered_by == user_id).first():
+        raise HTTPException(
+            status_code=400,
+            detail="该用户有关联作业记录，请禁用账号而非删除",
+        )
+    if db.query(JobTemplate).filter(JobTemplate.created_by == user_id).first():
+        raise HTTPException(
+            status_code=400,
+            detail="该用户创建了作业模板，请禁用账号而非删除",
+        )
+    db.query(AssetGrant).filter(
+        AssetGrant.grantee_type == GranteeType.USER,
+        AssetGrant.grantee_id == user_id,
+    ).delete(synchronize_session=False)
+    db.query(UserRole).filter(UserRole.user_id == user_id).delete(synchronize_session=False)
+    db.delete(user)
+    db.commit()
+    return MessageOut(message="用户已删除")

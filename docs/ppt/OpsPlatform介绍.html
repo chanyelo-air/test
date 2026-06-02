@@ -99,11 +99,22 @@
         <h2>5. Git 发布流水线</h2>
         <p><strong>prepare → fetch → 编译 → 发布</strong></p>
         <ul>
-          <li>平台：拉代码、分阶段执行脚本</li>
-          <li>脚本：mvn / npm / docker build、scp/ssh</li>
-          <li>支持 <code>#编译</code> / <code>#发布</code> 分阶段</li>
-          <li>占位符：BUILD_ID、REMOTE_HOSTS、registry_*</li>
+          <li>可选<strong>编译镜像</strong>：<code>#编译</code> 在 SDK 容器内执行</li>
+          <li><code>#发布</code> 在 Worker 执行（docker push / ssh）</li>
+          <li>占位符：<code>{image_tag}</code>、<code>BUILD_ID</code>、<code>REMOTE_HOSTS</code></li>
+          <li>取消发布 → 自动删除 <code>ops-compile-{run_id}</code></li>
         </ul>
+      </section>
+
+      <section>
+        <h2>5b. 流水线脚本示例</h2>
+        <pre><code>#编译
+dotnet publish -c Release -o ./publish
+docker build -t myapp:{image_tag} .
+
+#发布
+docker run -d --name myapp -p 8080:8080 myapp:{image_tag}</code></pre>
+        <p>完整参数：<code>docs/任务与发布配置说明.md</code></p>
       </section>
 
       <section>
@@ -182,9 +193,9 @@ docker compose -f docker-compose.prod.yml up -d --build</code></pre>
         <ul>
           <li>一套平台覆盖运维核心场景</li>
           <li>Docker Compose 快速落地</li>
-          <li>完整文档：使用手册 / 部署文档 / 架构说明</li>
+          <li>完整文档：使用手册 / 部署 / 系统架构 / 流水线参数</li>
         </ul>
-        <p class="subtitle">docs/README.md</p>
+        <p class="subtitle">docs/README.md · docs/任务与发布配置说明.md</p>
       </section>
 
       <section>

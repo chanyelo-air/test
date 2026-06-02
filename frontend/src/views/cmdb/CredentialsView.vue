@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { cmdbApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import { useProjectStore } from '@/stores/project'
+import CopyTextButton from '@/components/CopyTextButton.vue'
 
 interface CredentialRow {
   id: number
@@ -14,7 +16,23 @@ interface CredentialRow {
 }
 
 const auth = useAuthStore()
+const projectStore = useProjectStore()
 const canManage = computed(() => auth.hasPermission('credential:manage'))
+
+const COPYABLE_CRED_TYPES = new Set(['cloud_aksk', 'git_http'])
+
+function canCopyCredential(row: CredentialRow) {
+  return COPYABLE_CRED_TYPES.has(row.cred_type)
+}
+
+const copyDialogVisible = ref(false)
+const copySource = ref<CredentialRow | null>(null)
+const copyTargetIds = ref<number[]>([])
+const copying = ref(false)
+
+const copyTargetOptions = computed(() =>
+  projectStore.projects.filter((p) => p.id !== projectStore.currentProjectId),
+)
 
 const list = ref<CredentialRow[]>([])
 const dialogVisible = ref(false)
@@ -176,6 +194,32 @@ async function save() {
   }
 }
 
+function openCopyDialog(row: CredentialRow) {
+  copySource.value = row
+  copyTargetIds.value = []
+  copyDialogVisible.value = true
+}
+
+async function confirmCopy() {
+  if (!copySource.value || !copyTargetIds.value.length) {
+    ElMessage.warning('请选择目标项目')
+    return
+  }
+  copying.value = true
+  try {
+    const { data } = await cmdbApi.copyCredential(copySource.value.id, {
+      target_project_ids: copyTargetIds.value,
+    })
+    const names = data.items.map((i) => `${i.project_name}→${i.name}`).join('、')
+    ElMessage.success(`已复制到：${names}`)
+    copyDialogVisible.value = false
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '复制失败')
+  } finally {
+    copying.value = false
+  }
+}
+
 async function remove(row: CredentialRow) {
   await ElMessageBox.confirm(
     `确定删除凭证「${row.name}」？关联的主机与 Git 任务将自动解除绑定。`,
@@ -191,13 +235,16 @@ async function remove(row: CredentialRow) {
   }
 }
 
-onMounted(load)
+onMounted(async () => {
+  await projectStore.fetchProjects()
+  await load()
+})
 </script>
 
 <template>
   <el-card>
     <div class="page-toolbar">
-      <span class="page-toolbar-hint">私钥与云 AK/SK 均 AES 加密存储，接口不返回明文</span>
+      <span class="page-toolbar-hint">云 AK/SK、Git 账号可复制到其他项目；SSH 私钥/密码请在各项目单独维护</span>
       <el-button v-if="canManage" type="primary" @click="openDialog()">添加凭证</el-button>
     </div>
     <el-table :data="list" stripe>
@@ -205,7 +252,14 @@ onMounted(load)
       <el-table-column label="类型" width="120">
         <template #default="{ row }">{{ CRED_TYPE_LABELS[row.cred_type] || row.cred_type }}</template>
       </el-table-column>
-      <el-table-column prop="username" label="用户名 / AccessKey" />
+      <el-table-column label="用户名 / AccessKey" min-width="160">
+        <template #default="{ row }">
+          <span class="copyable-cell">
+            <span>{{ row.username || '-' }}</span>
+            <CopyTextButton v-if="row.username" :text="row.username" label="用户名" />
+          </span>
+        </template>
+      </el-table-column>
       <el-table-column label="云厂商" width="100">
         <template #default="{ row }">
           <span v-if="row.cred_type === 'cloud_aksk'">{{ row.description || '-' }}</span>
@@ -213,9 +267,18 @@ onMounted(load)
         </template>
       </el-table-column>
       <el-table-column prop="created_at" label="创建时间" width="180" />
-      <el-table-column v-if="canManage" label="操作" width="140" fixed="right">
+      <el-table-column v-if="canManage" label="操作" width="260" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
+          <el-button
+            v-if="canCopyCredential(row)"
+            link
+            type="primary"
+            size="small"
+            @click="openCopyDialog(row)"
+          >
+            复制到其他项目
+          </el-button>
           <el-button link type="danger" size="small" @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
@@ -243,22 +306,32 @@ onMounted(load)
           </el-radio-group>
         </el-form-item>
         <el-form-item label="AccessKey" required>
-          <el-input v-model="form.access_key" placeholder="AccessKey ID" />
+          <div class="input-with-copy">
+            <el-input v-model="form.access_key" placeholder="AccessKey ID" />
+            <CopyTextButton :text="form.access_key" label="AccessKey" />
+          </div>
         </el-form-item>
         <el-form-item label="SecretKey" :required="!editing">
-          <el-input
-            v-model="form.secret_key"
-            type="password"
-            show-password
-            :placeholder="editing ? '留空表示不修改' : 'AccessKey Secret'"
-          />
+          <div class="input-with-copy">
+            <el-input
+              v-model="form.secret_key"
+              type="password"
+              show-password
+              :placeholder="editing ? '留空表示不修改' : 'AccessKey Secret'"
+            />
+            <CopyTextButton v-if="form.secret_key" :text="form.secret_key" label="SecretKey" />
+          </div>
         </el-form-item>
       </template>
       <template v-else>
         <el-form-item :label="isGitHttp ? 'Git 用户名' : '用户名'" :required="isGitHttp">
-          <el-input v-model="form.username" :placeholder="isGitHttp ? 'Git 登录用户名' : 'root'" />
+          <div class="input-with-copy">
+            <el-input v-model="form.username" :placeholder="isGitHttp ? 'Git 登录用户名' : 'root'" />
+            <CopyTextButton :text="form.username" label="用户名" />
+          </div>
         </el-form-item>
         <el-form-item v-if="isSshKey" label="私钥" :required="!editing">
+          <div class="textarea-with-copy">
           <el-input
             v-model="form.secret"
             type="textarea"
@@ -269,22 +342,30 @@ onMounted(load)
                 : '-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----'
             "
           />
+            <CopyTextButton v-if="form.secret" :text="form.secret" label="私钥" />
+          </div>
         </el-form-item>
         <el-form-item v-else :label="isGitHttp ? 'Git 密码' : '密码'" :required="!editing">
-          <el-input
-            v-model="form.secret"
-            type="password"
-            show-password
-            :placeholder="editing ? '留空表示不修改' : undefined"
-          />
+          <div class="input-with-copy">
+            <el-input
+              v-model="form.secret"
+              type="password"
+              show-password
+              :placeholder="editing ? '留空表示不修改' : undefined"
+            />
+            <CopyTextButton v-if="form.secret" :text="form.secret" :label="isGitHttp ? 'Git 密码' : '密码'" />
+          </div>
         </el-form-item>
         <el-form-item v-if="isSshKey" label="密钥口令">
-          <el-input
-            v-model="form.passphrase"
-            type="password"
-            show-password
-            :placeholder="editing ? '留空表示不修改或清除口令' : '私钥有口令时填写（可选）'"
-          />
+          <div class="input-with-copy">
+            <el-input
+              v-model="form.passphrase"
+              type="password"
+              show-password
+              :placeholder="editing ? '留空表示不修改或清除口令' : '私钥有口令时填写（可选）'"
+            />
+            <CopyTextButton v-if="form.passphrase" :text="form.passphrase" label="密钥口令" />
+          </div>
         </el-form-item>
       </template>
       <el-alert
@@ -318,4 +399,64 @@ onMounted(load)
       <el-button type="primary" @click="save">{{ editing ? '保存' : '添加' }}</el-button>
     </template>
   </el-dialog>
+
+  <el-dialog v-model="copyDialogVisible" title="复制凭证到其他项目" width="480px">
+    <p v-if="copySource" class="copy-hint">
+      将复制「<strong>{{ copySource.name }}</strong>」（{{ CRED_TYPE_LABELS[copySource.cred_type] }}）的加密密钥到所选项目。
+    </p>
+    <el-form label-width="90px">
+      <el-form-item label="目标项目" required>
+        <el-select v-model="copyTargetIds" multiple filterable placeholder="选择一个或多个项目" style="width: 100%">
+          <el-option v-for="p in copyTargetOptions" :key="p.id" :label="p.name" :value="p.id" />
+        </el-select>
+        <div v-if="!copyTargetOptions.length" class="form-hint">没有其他可用项目</div>
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="copyDialogVisible = false">取消</el-button>
+      <el-button type="primary" :loading="copying" :disabled="!copyTargetIds.length" @click="confirmCopy">
+        确认复制
+      </el-button>
+    </template>
+  </el-dialog>
 </template>
+
+<style scoped>
+.copy-hint {
+  margin: 0 0 16px;
+  color: var(--el-text-color-secondary);
+  font-size: 14px;
+}
+
+.form-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.copyable-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.input-with-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.input-with-copy .el-input {
+  flex: 1;
+}
+
+.textarea-with-copy {
+  width: 100%;
+}
+
+.textarea-with-copy .el-button {
+  margin-top: 6px;
+}
+</style>

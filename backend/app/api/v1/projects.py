@@ -87,6 +87,8 @@ _GIT_ENV_FIELDS = (
     "git_credential_id",
     "git_workdir",
     "git_ref_mode",
+    "git_ref_filter",
+    "image_tag_filter",
     "build_language",
     "build_language_version",
     "auto_install_runtime",
@@ -94,6 +96,7 @@ _GIT_ENV_FIELDS = (
     "build_script",
     "publish_target",
     "publish_mode",
+    "approval_required",
     "binary_artifact_path",
     "deploy_script",
 )
@@ -105,7 +108,6 @@ def _copy_app_to_project(db: Session, source_app: App, target_project: Project) 
         project_id=target_project.id,
         name=new_name,
         description=source_app.description,
-        approval_required=source_app.approval_required,
     )
     db.add(copied)
     db.flush()
@@ -120,6 +122,8 @@ def _copy_app_to_project(db: Session, source_app: App, target_project: Project) 
             git_credential_id=getattr(env, "git_credential_id", None),
             git_workdir=env.git_workdir,
             git_ref_mode=getattr(env, "git_ref_mode", "both"),
+            git_ref_filter=getattr(env, "git_ref_filter", None),
+            image_tag_filter=getattr(env, "image_tag_filter", None),
             build_language=getattr(env, "build_language", None),
             build_language_version=getattr(env, "build_language_version", None),
             auto_install_runtime=getattr(env, "auto_install_runtime", True),
@@ -127,6 +131,7 @@ def _copy_app_to_project(db: Session, source_app: App, target_project: Project) 
             build_script=getattr(env, "build_script", None),
             publish_target=getattr(env, "publish_target", "remote"),
             publish_mode=getattr(env, "publish_mode", "auto"),
+            approval_required=bool(getattr(env, "approval_required", False)),
             binary_artifact_path=getattr(env, "binary_artifact_path", None),
             deploy_script=env.deploy_script,
             container_port=env.container_port,
@@ -266,7 +271,6 @@ def create_app(
         project_id=project_id,
         name=body.name,
         description=body.description,
-        approval_required=body.approval_required,
     )
     db.add(app)
     db.commit()
@@ -290,8 +294,6 @@ def update_app(
         app.name = body.name
     if body.description is not None:
         app.description = body.description
-    if body.approval_required is not None:
-        app.approval_required = body.approval_required
     db.commit()
     db.refresh(app)
     return app
@@ -382,6 +384,8 @@ def _env_out(db: Session, env: AppEnv) -> AppEnvOut:
         git_credential_name=git_cred.name if git_cred else None,
         git_workdir=env.git_workdir,
         git_ref_mode=getattr(env, "git_ref_mode", "both") or "both",
+        git_ref_filter=getattr(env, "git_ref_filter", None),
+        image_tag_filter=getattr(env, "image_tag_filter", None),
         build_language=getattr(env, "build_language", None),
         build_language_version=getattr(env, "build_language_version", None),
         auto_install_runtime=bool(getattr(env, "auto_install_runtime", True)),
@@ -389,6 +393,7 @@ def _env_out(db: Session, env: AppEnv) -> AppEnvOut:
         build_script=getattr(env, "build_script", None),
         publish_target=getattr(env, "publish_target", "remote") or "remote",
         publish_mode=getattr(env, "publish_mode", "auto") or "auto",
+        approval_required=bool(getattr(env, "approval_required", False)),
         binary_artifact_path=getattr(env, "binary_artifact_path", None),
         deploy_script=env.deploy_script,
         container_port=env.container_port,
@@ -477,6 +482,8 @@ def create_app_env(
         git_credential_id=body.git_credential_id,
         git_workdir=body.git_workdir,
         git_ref_mode=(body.git_ref_mode or "both").strip().lower(),
+        git_ref_filter=(body.git_ref_filter or "").strip() or None,
+        image_tag_filter=(body.image_tag_filter or "").strip() or None,
         build_language="none" if deploy_type == "git" else body.build_language,
         build_language_version=None if deploy_type == "git" else body.build_language_version,
         auto_install_runtime=False if deploy_type == "git" else body.auto_install_runtime,
@@ -484,6 +491,7 @@ def create_app_env(
         build_script=body.build_script,
         publish_target=publish_target,
         publish_mode=(body.publish_mode or "auto").strip().lower(),
+        approval_required=body.approval_required,
         binary_artifact_path=body.binary_artifact_path,
         deploy_script=body.deploy_script,
         container_port=body.container_port,
@@ -585,6 +593,8 @@ def delete_app_env(
     if active:
         raise HTTPException(status_code=409, detail="该任务有进行中的发布，请等待完成后再删除")
     run_count = db.query(PipelineRun).filter(PipelineRun.app_env_id == env_id).count()
+    db.query(AppEnvHost).filter(AppEnvHost.app_env_id == env_id).delete(synchronize_session=False)
+    db.query(AppEnvNode).filter(AppEnvNode.app_env_id == env_id).delete(synchronize_session=False)
     db.delete(env)
     db.commit()
     if run_count:

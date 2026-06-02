@@ -8,7 +8,7 @@ from app.api.deps import get_current_project_id, get_current_user
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.database import get_db
 from app.middleware.permissions import require_permission
-from app.models import AppEnv, CmdbNode, Credential, CredentialType, Host, HostType
+from app.models import AppEnv, CmdbNode, Credential, CredentialType, Host, HostType, Project, User
 from app.schemas import (
     CmdbImportResult,
     CmdbNodeCreate,
@@ -18,6 +18,9 @@ from app.schemas import (
     CredentialOut,
     CredentialUpdate,
     CredentialValidate,
+    SecretCopyBody,
+    SecretCopyItemOut,
+    SecretCopyOut,
     HostCreate,
     HostListOut,
     HostMoveBody,
@@ -25,6 +28,7 @@ from app.schemas import (
     HostUpdate,
     MessageOut,
 )
+from app.services.auth_engine import auth_engine
 from app.services.cmdb_service import (
     CmdbServiceError,
     assert_host_ip_unique,
@@ -32,7 +36,6 @@ from app.services.cmdb_service import (
     import_hosts_excel,
     validate_cloud_aksk_secret,
 )
-from app.services.auth_engine import auth_engine
 from app.services.project_scope import get_project_host, get_project_node
 from app.services.ssh_key import load_private_key, validate_private_key
 
@@ -375,6 +378,20 @@ def _credential_usage(db: Session, cred_id: int) -> tuple[int, int]:
     return host_count, git_count
 
 
+_COPYABLE_CREDENTIAL_TYPES = frozenset({CredentialType.CLOUD_AKSK, CredentialType.GIT_HTTP})
+
+
+def _unique_credential_name(db: Session, project_id: int, base_name: str) -> str:
+    if not db.query(Credential).filter(Credential.project_id == project_id, Credential.name == base_name).first():
+        return base_name
+    idx = 1
+    while True:
+        candidate = f"{base_name}_copy{idx if idx > 1 else ''}"
+        if not db.query(Credential).filter(Credential.project_id == project_id, Credential.name == candidate).first():
+            return candidate
+        idx += 1
+
+
 @router.post("/credentials/validate")
 def validate_credential(
     body: CredentialValidate,
@@ -484,6 +501,59 @@ def update_credential(
     db.commit()
     db.refresh(cred)
     return CredentialOut.model_validate(cred)
+
+
+@router.post("/credentials/{cred_id}/copy", response_model=SecretCopyOut, status_code=status.HTTP_201_CREATED)
+def copy_credential(
+    cred_id: int,
+    body: SecretCopyBody,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    user: User = Depends(require_permission("credential:manage")),
+):
+    source = db.query(Credential).filter(Credential.id == cred_id, Credential.project_id == project_id).first()
+    if not source:
+        raise HTTPException(status_code=404, detail="凭证不存在")
+    if source.cred_type not in _COPYABLE_CREDENTIAL_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="SSH 私钥与 SSH 密码不支持复制，请在目标项目新建并绑定主机",
+        )
+    if not body.target_project_ids:
+        raise HTTPException(status_code=400, detail="请选择目标项目")
+
+    items: list[SecretCopyItemOut] = []
+    for target_id in dict.fromkeys(body.target_project_ids):
+        if target_id == project_id:
+            continue
+        target = db.query(Project).filter(Project.id == target_id, Project.is_active.is_(True)).first()
+        if not target:
+            raise HTTPException(status_code=404, detail=f"目标项目 {target_id} 不存在或已停用")
+        if not auth_engine.is_project_member(db, user, target_id):
+            raise HTTPException(status_code=403, detail=f"非项目「{target.name}」成员，无法复制")
+        copied = Credential(
+            project_id=target.id,
+            name=_unique_credential_name(db, target.id, source.name),
+            cred_type=source.cred_type,
+            username=source.username,
+            encrypted_payload=source.encrypted_payload,
+            encrypted_passphrase=source.encrypted_passphrase,
+            description=source.description,
+        )
+        db.add(copied)
+        db.flush()
+        items.append(
+            SecretCopyItemOut(
+                project_id=target.id,
+                project_name=target.name,
+                id=copied.id,
+                name=copied.name,
+            )
+        )
+    if not items:
+        raise HTTPException(status_code=400, detail="请选择其他项目作为复制目标")
+    db.commit()
+    return SecretCopyOut(items=items)
 
 
 @router.delete("/credentials/{cred_id}", response_model=MessageOut)

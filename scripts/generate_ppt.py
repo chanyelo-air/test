@@ -108,10 +108,20 @@ SLIDES: list[dict] = [
         "title": "6. 发布流水线 — Git 模式",
         "bullets": [
             "流程：prepare → fetch → 编译 → 发布",
-            "平台：拉代码到 Workspace、分阶段执行脚本",
-            "脚本：Maven / npm / docker build、scp/ssh 部署",
-            "支持 #编译 / #发布 分阶段标记",
-            "占位符：BUILD_ID、REMOTE_HOSTS、registry_* 等",
+            "可选编译镜像：#编译 在 node/dotnet SDK 容器内执行",
+            "#发布 在 Worker 执行（docker push / ssh 部署）",
+            "占位符：{image_tag}、{BUILD_ID}、{REMOTE_HOSTS}、{registry_*}",
+            "支持取消：自动删除 ops-compile-{run_id} 编译容器",
+        ],
+    },
+    {
+        "type": "content",
+        "title": "6b. 流水线脚本示例",
+        "bullets": [
+            "#编译 → dotnet publish / npm ci / docker build",
+            "#发布 → docker run 或 scp+ssh 到 REMOTE_HOSTS",
+            "IMAGE_TAG 示例：main.5（分支/Tag + 构建号）",
+            "详见 docs/任务与发布配置说明.md",
         ],
     },
     {
@@ -130,7 +140,7 @@ SLIDES: list[dict] = [
         "title": "8. 发布审批",
         "bullets": [
             "全局配置 Webhook（企业微信 / 钉钉）",
-            "应用开启「发布审批」",
+            "任务环境开启「发布审批」",
             "Build 时生成验证码并推送",
             "审批人输入验证码后发布开始",
         ],
@@ -223,13 +233,13 @@ SLIDES: list[dict] = [
             "OpsPlatform = CMDB + 发布 + 终端 + 审计 + 权限",
             "一套平台覆盖运维核心场景",
             "Docker Compose 快速落地生产",
-            "文档：docs/使用手册.md、部署文档.md、部署架构.md",
+            "文档：使用手册 / 部署文档 / 系统架构 / 流水线参数说明",
         ],
     },
     {
         "type": "title",
         "title": "谢谢",
-        "subtitle": "文档目录：docs/README.md\n演示：使用管理员账号登录体验各模块",
+        "subtitle": "文档：docs/README.md\n流水线参数：docs/任务与发布配置说明.md",
     },
 ]
 

@@ -1,6 +1,80 @@
+import logging
+
 from sqlalchemy import inspect, text
 
 from app.core.database import engine
+
+logger = logging.getLogger(__name__)
+
+
+def _drop_column_if_exists(table: str, column: str) -> None:
+    inspector = inspect(engine)
+    if not inspector.has_table(table):
+        return
+    columns = {col["name"] for col in inspector.get_columns(table)}
+    if column not in columns:
+        return
+    dialect = engine.dialect.name
+    with engine.begin() as conn:
+        if dialect == "postgresql":
+            conn.execute(text(f"ALTER TABLE {table} DROP COLUMN IF EXISTS {column}"))
+        else:
+            conn.execute(text(f"ALTER TABLE {table} DROP COLUMN {column}"))
+
+
+def _rebuild_sqlite_apps_without_approval_required() -> None:
+    """SQLite 旧版本不支持 DROP COLUMN 时，重建 apps 表去掉 approval_required。"""
+    with engine.begin() as conn:
+        conn.execute(text("PRAGMA foreign_keys=OFF"))
+        conn.execute(
+            text(
+                """
+                CREATE TABLE IF NOT EXISTS apps_new (
+                    id INTEGER PRIMARY KEY,
+                    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    name VARCHAR(128) NOT NULL,
+                    description VARCHAR(255),
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (project_id, name)
+                )
+                """
+            )
+        )
+        conn.execute(
+            text(
+                """
+                INSERT INTO apps_new (id, project_id, name, description, created_at)
+                SELECT id, project_id, name, description, created_at FROM apps
+                """
+            )
+        )
+        conn.execute(text("DROP TABLE apps"))
+        conn.execute(text("ALTER TABLE apps_new RENAME TO apps"))
+        conn.execute(text("PRAGMA foreign_keys=ON"))
+
+
+def _drop_apps_legacy_approval_required() -> None:
+    """发布审批已迁至 app_envs，删除 apps 表遗留的 approval_required 列。"""
+    inspector = inspect(engine)
+    if not inspector.has_table("apps"):
+        return
+    columns = {col["name"] for col in inspector.get_columns("apps")}
+    if "approval_required" not in columns:
+        return
+    try:
+        _drop_column_if_exists("apps", "approval_required")
+        logger.info("已移除 apps.approval_required 遗留列")
+    except Exception as exc:
+        logger.warning("DROP COLUMN 失败，尝试重建 apps 表: %s", exc)
+        if engine.dialect.name == "sqlite":
+            try:
+                _rebuild_sqlite_apps_without_approval_required()
+                logger.info("已通过重建表移除 apps.approval_required")
+            except Exception as exc2:
+                logger.exception("重建 apps 表失败: %s", exc2)
+                raise
+        else:
+            raise
 
 
 def run_light_migrations() -> None:
@@ -35,10 +109,30 @@ def run_light_migrations() -> None:
             ("publish_target", "VARCHAR(16) DEFAULT 'remote'"),
             ("publish_mode", "VARCHAR(16) DEFAULT 'auto'"),
             ("binary_artifact_path", "TEXT"),
+            ("approval_required", "BOOLEAN DEFAULT 0"),
+            ("git_ref_filter", "TEXT"),
+            ("image_tag_filter", "TEXT"),
         ):
             if col_name not in columns:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE app_envs ADD COLUMN {col_name} {col_type}"))
+        columns = {col["name"] for col in inspector.get_columns("app_envs")}
+        if "approval_required" in columns and inspector.has_table("apps"):
+            app_columns = {col["name"] for col in inspector.get_columns("apps")}
+            if "approval_required" in app_columns:
+                with engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            """
+                            UPDATE app_envs
+                            SET approval_required = 1
+                            WHERE app_id IN (
+                                SELECT id FROM apps WHERE approval_required = 1
+                            )
+                            AND (approval_required IS NULL OR approval_required = 0)
+                            """
+                        )
+                    )
         with engine.begin() as conn:
             conn.execute(
                 text(
@@ -133,11 +227,7 @@ def run_light_migrations() -> None:
                     """
                 )
             )
-    if inspector.has_table("apps"):
-        columns = {col["name"] for col in inspector.get_columns("apps")}
-        if "approval_required" not in columns:
-            with engine.begin() as conn:
-                conn.execute(text("ALTER TABLE apps ADD COLUMN approval_required BOOLEAN DEFAULT 0"))
+    _drop_apps_legacy_approval_required()
 
     default_project_id = None
     if inspector.has_table("projects"):
@@ -230,3 +320,8 @@ def run_light_migrations() -> None:
             migrate_plaintext_infra_secrets(db)
         finally:
             db.close()
+
+
+if __name__ == "__main__":
+    run_light_migrations()
+    print("light migrations done")

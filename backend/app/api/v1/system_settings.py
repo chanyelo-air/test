@@ -75,7 +75,10 @@ def update_system_settings(
     db: Session = Depends(get_db),
     _: User = Depends(require_permission("settings:manage")),
 ):
-    return update_settings(db, body.values)
+    try:
+        return update_settings(db, body.values)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/test-ldap")
@@ -86,7 +89,10 @@ def test_ldap_settings(
 ):
     values = dict(body.values or {})
     if values:
-        update_settings(db, values)
+        try:
+            update_settings(db, values)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     server_url = str(values.get("ldap_server") or get_cached("ldap_server", db) or "").strip()
     working_url, probe_errors = ldap_service.probe_servers(server_url or None)
     if not working_url:
@@ -119,7 +125,10 @@ def test_webhook_settings(
     _: User = Depends(require_permission("settings:manage")),
 ):
     if body.values:
-        update_settings(db, body.values)
+        try:
+            update_settings(db, body.values)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     url = get_cached("pipeline_approval_webhook_url", db)
     webhook_type = get_cached("pipeline_approval_webhook_type", db)
     if not url:

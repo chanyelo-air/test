@@ -6,7 +6,8 @@ from app.core.auth_cookies import clear_access_token_cookie, set_access_token_co
 from app.core.database import get_db
 from app.core.security import create_access_token
 from app.models import User
-from app.schemas import LoginRequest, MenuItem, MessageOut, PermissionOut, RoleOut, Token, UserOut
+from app.core.csrf import set_csrf_cookie, clear_csrf_cookie
+from app.schemas import CsrfTokenOut, LoginRequest, MenuItem, MessageOut, PermissionOut, RoleOut, Token, UserOut
 from app.services.auth_service import authenticate_ldap, authenticate_local, get_user_permissions
 from app.services.login_rate_limit import clear_login_failures, is_login_allowed, record_login_failure
 from app.services.system_settings_service import ldap_enabled as ldap_is_enabled
@@ -131,6 +132,13 @@ def _user_to_out(user: User) -> UserOut:
     )
 
 
+@router.get("/csrf", response_model=CsrfTokenOut)
+def issue_csrf_token(response: Response):
+    """签发 CSRF Cookie（登录页与 SPA 启动时调用）。"""
+    token = set_csrf_cookie(response)
+    return CsrfTokenOut(csrf_token=token)
+
+
 @router.post("/login", response_model=Token)
 def login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     client_ip = request.client.host if request.client else "unknown"
@@ -152,12 +160,14 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
     clear_login_failures(client_ip, body.username)
     token = create_access_token(user.id, extra={"username": user.username})
     set_access_token_cookie(response, token)
+    set_csrf_cookie(response)
     return Token(access_token="", token_type="cookie")
 
 
 @router.post("/logout", response_model=MessageOut)
 def logout(response: Response):
     clear_access_token_cookie(response)
+    clear_csrf_cookie(response)
     return MessageOut(message="已退出")
 
 

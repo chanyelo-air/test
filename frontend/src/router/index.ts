@@ -1,6 +1,8 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
+import { authApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import { ensureCsrfToken } from '@/utils/csrf'
 
 import { useProjectStore } from '@/stores/project'
 
@@ -124,7 +126,14 @@ router.onError((error, to) => {
 
 router.beforeEach(async (to, from) => {
   const auth = useAuthStore()
-  if (to.meta.public) return true
+  if (to.meta.public) {
+    if (to.path === '/login') {
+      await ensureCsrfToken(() => authApi.fetchCsrf())
+    }
+    return true
+  }
+
+  await ensureCsrfToken(() => authApi.fetchCsrf())
 
   const sessionOk = await auth.restoreSession()
   if (!sessionOk) return '/login'

@@ -39,9 +39,12 @@ const envForm = ref({
   git_repo_url: '',
   git_credential_id: null as number | null,
   git_ref_mode: 'both' as 'tag' | 'branch' | 'both',
+  git_ref_filter: '',
+  image_tag_filter: '',
   build_container_image: '',
   build_script: '',
   publish_target: 'remote' as 'local' | 'remote',
+  approval_required: false,
   port_mappings: '',
   network_mode: 'bridge',
   container_args: '',
@@ -103,10 +106,13 @@ function defaultEnvForm() {
     git_repo_url: '',
     git_credential_id: null as number | null,
     git_ref_mode: 'both' as 'tag' | 'branch' | 'both',
+    git_ref_filter: '',
+    image_tag_filter: '',
     build_container_image: '',
     build_script:
       '#编译\ndotnet publish -c Release -o ./publish\n#发布\ndocker build -t myapp:{image_tag} .\ndocker run -d --name myapp myapp:{image_tag}',
     publish_target: 'remote' as 'local' | 'remote',
+    approval_required: false,
     port_mappings: '8080:8080',
     network_mode: 'bridge',
     container_args: '',
@@ -124,6 +130,8 @@ function loadEnvToForm(env: any) {
     git_repo_url: env.git_repo_url || '',
     git_credential_id: env.git_credential_id ?? null,
     git_ref_mode: env.git_ref_mode || 'both',
+    git_ref_filter: env.git_ref_filter || '',
+    image_tag_filter: env.image_tag_filter || '',
     build_container_image: env.build_container_image || '',
     build_script: env.build_script || '',
     publish_target: env.publish_target === 'local' ? 'local' : 'remote',
@@ -567,6 +575,14 @@ watch(() => projectStore.currentProjectId, () => {
               <el-radio-button label="branch">仅分支</el-radio-button>
             </el-radio-group>
           </el-form-item>
+          <el-form-item label="引用过滤">
+            <el-input
+              v-model="envForm.git_ref_filter"
+              placeholder="可选，如 v*,release-* 多个用逗号分隔"
+              :disabled="!canManageApp"
+            />
+            <p class="field-hint">发布流水线中仅展示匹配的 Tag/分支；支持 * 通配符。</p>
+          </el-form-item>
           <el-form-item label="发布目标">
             <el-radio-group v-model="envForm.publish_target" :disabled="!canManageApp">
               <el-radio-button label="local">本机</el-radio-button>
@@ -604,6 +620,14 @@ watch(() => projectStore.currentProjectId, () => {
             :disabled="!canManageApp"
             @select="onRepoSelect"
           />
+        </el-form-item>
+        <el-form-item label="Tag 过滤">
+          <el-input
+            v-model="envForm.image_tag_filter"
+            placeholder="可选，如 v*,release-* 多个用逗号分隔"
+            :disabled="!canManageApp"
+          />
+          <p class="field-hint">发布流水线中仅展示匹配的镜像 Tag；支持 * 通配符。</p>
         </el-form-item>
         <el-form-item label="端口映射">
           <el-input
@@ -687,6 +711,15 @@ watch(() => projectStore.currentProjectId, () => {
             :rows="8"
             :disabled="!canManageApp"
           />
+        </el-form-item>
+        <el-form-item label="发布审批">
+          <el-switch
+            v-model="envForm.approval_required"
+            :disabled="!canManageApp"
+            active-text="启用"
+            inactive-text="关闭"
+          />
+          <p class="field-hint">开启后，该任务环境的发布需 Webhook 验证码审批；请在「全局配置 → Webhook」配置通知地址。</p>
         </el-form-item>
         <el-form-item v-if="canManageApp">
           <el-button type="primary" :loading="saving" @click="saveEnv">
