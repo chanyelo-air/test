@@ -97,44 +97,24 @@ def list_remote_refs(
 ) -> list[GitRef]:
     repo = _validate_repo_url(repo_url)
     auth_url = build_authenticated_repo_url(repo, username, password)
-    use_version_sort = False
-    ls_remote_cmd = [
-        "git",
-        "-c",
-        "credential.helper=",
-        "ls-remote",
-        "--sort=-committerdate",
-        "--heads",
-        "--tags",
-        auth_url,
-    ]
+    # ls-remote 仅访问远程引用，无法使用 --sort=-committerdate（需本地 object 数据）
     try:
         proc = subprocess.run(
-            ls_remote_cmd,
+            [
+                "git",
+                "-c",
+                "credential.helper=",
+                "ls-remote",
+                "--heads",
+                "--tags",
+                auth_url,
+            ],
             capture_output=True,
             text=True,
             timeout=30,
             check=False,
             env={**os.environ, **_GIT_ENV},
         )
-        if proc.returncode != 0 and "unknown option" in (proc.stderr or "").lower():
-            use_version_sort = True
-            proc = subprocess.run(
-                [
-                    "git",
-                    "-c",
-                    "credential.helper=",
-                    "ls-remote",
-                    "--heads",
-                    "--tags",
-                    auth_url,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-                env={**os.environ, **_GIT_ENV},
-            )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=500, detail="后端未安装 git，无法查询仓库引用") from exc
     except subprocess.TimeoutExpired as exc:
@@ -168,9 +148,8 @@ def list_remote_refs(
                 seen_tags.add(name)
                 tags.append(name)
 
-    if use_version_sort:
-        tags = sort_names_newest_first(tags)
-        branches = sort_names_newest_first(branches)
+    tags = sort_names_newest_first(tags)
+    branches = sort_names_newest_first(branches)
 
     out: list[GitRef] = [GitRef(name=name, ref_type="tag") for name in tags]
     out.extend(GitRef(name=name, ref_type="branch") for name in branches)
