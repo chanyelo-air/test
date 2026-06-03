@@ -8,6 +8,7 @@
 ARG USE_CN_MIRROR=0
 ARG PIP_INDEX=https://pypi.org/simple
 ARG DOCKER_VERSION=27.5.1
+ARG COMPOSE_VERSION=2.24.5
 
 FROM python:3.12-slim-bookworm AS builder
 
@@ -23,6 +24,7 @@ FROM python:3.12-slim-bookworm AS runtime
 
 ARG USE_CN_MIRROR
 ARG DOCKER_VERSION
+ARG COMPOSE_VERSION
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -55,6 +57,14 @@ RUN if [ "${USE_CN_MIRROR}" = "1" ]; then \
     fi; \
     curl -fsSL "${DOCKER_URL}" | tar xz -C /usr/local/bin --strip-components=1 docker/docker; \
     docker --version; \
+    mkdir -p /usr/local/lib/docker/cli-plugins; \
+    COMPOSE_URL="https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-x86_64"; \
+    if [ "${USE_CN_MIRROR}" = "1" ]; then \
+      COMPOSE_URL="https://mirror.ghproxy.com/https://github.com/docker/compose/releases/download/v${COMPOSE_VERSION}/docker-compose-linux-x86_64"; \
+    fi; \
+    curl -fsSL "${COMPOSE_URL}" -o /usr/local/lib/docker/cli-plugins/docker-compose; \
+    chmod +x /usr/local/lib/docker/cli-plugins/docker-compose; \
+    docker compose version; \
     if ! getent group app >/dev/null; then groupadd --gid 1000 app; fi; \
     if ! getent passwd app >/dev/null; then useradd --uid 1000 --gid app --create-home --shell /bin/bash app; fi; \
     rm -rf /var/lib/apt/lists/*
@@ -62,8 +72,8 @@ RUN if [ "${USE_CN_MIRROR}" = "1" ]; then \
 COPY --from=builder /install /usr/local
 COPY --chown=app:app . .
 
-RUN sed -i 's/\r$//' /app/docker-entrypoint.sh \
-    && chmod +x /app/docker-entrypoint.sh \
+RUN sed -i 's/\r$//' /app/docker-entrypoint.sh /app/scripts/celery-worker-entrypoint.sh \
+    && chmod +x /app/docker-entrypoint.sh /app/scripts/celery-worker-entrypoint.sh \
     && mkdir -p /app/data/builds /app/data/branding /app/data/uploads/branding \
     && chown -R app:app /app/data
 

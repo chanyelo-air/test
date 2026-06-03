@@ -46,6 +46,8 @@ DEFAULTS: dict[str, Any] = {
     "ldap_bind_password": "",
     "pipeline_use_celery": True,
     "pipeline_celery_fallback_local": False,
+    "celery_worker_concurrency": 2,
+    "celery_worker_replicas": 1,
     "pipeline_lock_ttl_seconds": 1800,
     "pipeline_run_retention": 0,
     "audit_log_retention_days": 90,
@@ -117,6 +119,10 @@ SETTING_GROUPS: list[dict[str, Any]] = [
              "hint": "开启后发布/作业优先投递 Celery Worker；关闭则始终在 Backend 本地线程执行"},
             {"key": "pipeline_celery_fallback_local", "label": "Worker 不可用时回退本地线程", "type": "bool",
              "hint": "仅当 Broker 不可用或 Worker 未响应时生效；关闭后任务保持排队等待 Worker，不会自动改本地线程"},
+            {"key": "celery_worker_concurrency", "label": "Worker 并发数（每容器）", "type": "int",
+             "hint": "单个 Celery 容器内同时执行的任务数（--concurrency）。保存后点击「应用 Celery 配置」重启 Worker 生效"},
+            {"key": "celery_worker_replicas", "label": "Worker 容器副本数", "type": "int",
+             "hint": "Docker Compose 下 celery 服务副本数（如 2 表示起 2 个容器）。需 backend 挂载 docker.sock 且配置 CELERY_DEPLOY_COMPOSE_FILE 后一键应用"},
         ],
     },
     {
@@ -242,6 +248,10 @@ def _coerce_value(key: str, raw: Any, field_type: str = "str") -> Any:
             return max(5, min(val, 1440))
         if key == "pipeline_approval_code_length":
             return max(8, min(val, 12))
+        if key == "celery_worker_concurrency":
+            return max(1, min(val, 32))
+        if key == "celery_worker_replicas":
+            return max(1, min(val, 8))
         return val
     return str(raw).strip() if isinstance(raw, str) else raw
 

@@ -6,6 +6,10 @@ from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
+from app.services.celery_runtime_service import (
+    get_celery_worker_concurrency,
+    get_celery_worker_replicas,
+)
 from app.services.redis_lock import _broker_reachable, celery_worker_ready
 from app.services.system_settings_service import get_cached, redis_configured
 
@@ -57,6 +61,9 @@ def get_celery_status(db: Session) -> dict[str, Any]:
     else:
         summary = f"Celery 正常，{len(workers)} 个 Worker 在线。"
 
+    concurrency = get_celery_worker_concurrency(db)
+    replicas = get_celery_worker_replicas(db)
+
     return {
         "enabled": enabled,
         "fallback_local_enabled": fallback_local,
@@ -65,6 +72,9 @@ def get_celery_status(db: Session) -> dict[str, Any]:
         "broker_reachable": broker_reachable,
         "worker_online": worker_online,
         "workers": workers,
+        "worker_concurrency": concurrency,
+        "worker_replicas": replicas,
+        "worker_process_count": len(workers),
         "summary": summary,
     }
 

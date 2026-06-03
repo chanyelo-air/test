@@ -921,7 +921,19 @@ class CeleryStatusOut(BaseModel):
     broker_reachable: bool
     worker_online: bool
     workers: list[CeleryWorkerStatusOut]
+    worker_concurrency: int = 2
+    worker_replicas: int = 1
+    worker_process_count: int = 0
     summary: str
+
+
+class CeleryApplyOut(BaseModel):
+    ok: bool
+    concurrency: int
+    replicas: int
+    restarted: int
+    worker_containers: int = 0
+    message: str
 
 
 class PlatformBrandingOut(BaseModel):

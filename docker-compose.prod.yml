@@ -70,9 +70,11 @@ services:
       # HTTP 部署（无 TLS）必须 false，否则登录 Cookie 无法写入
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       DOCKER_GID: ${DOCKER_GID:-999}
+      CELERY_DEPLOY_COMPOSE_FILE: /app/deploy/docker-compose.prod.yml
     volumes:
       - backend_data:/app/data
       - ${DOCKER_SOCKET_HOST_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+      - ./docker-compose.prod.yml:/app/deploy/docker-compose.prod.yml:ro
     group_add:
       - ${DOCKER_GID:-999}
     depends_on:
@@ -112,15 +114,7 @@ services:
         condition: service_healthy
     networks:
       - ops_internal
-    command:
-      [
-        "celery",
-        "-A",
-        "app.tasks.celery_app.celery_app",
-        "worker",
-        "--loglevel=info",
-        "--concurrency=${CELERY_CONCURRENCY:-2}",
-      ]
+    command: ["/app/scripts/celery-worker-entrypoint.sh"]
 
   frontend:
     image: ${OPS_FRONTEND_IMAGE:-opsplatform-frontend:latest}

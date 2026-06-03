@@ -7,6 +7,7 @@ from app.core.database import get_db
 from app.middleware.permissions import require_permission
 from app.models import User
 from app.schemas import (
+    CeleryApplyOut,
     CeleryStatusOut,
     EnvDefinitionOut,
     MessageOut,
@@ -14,6 +15,7 @@ from app.schemas import (
     SystemSettingsOut,
     SystemSettingsUpdate,
 )
+from app.services.celery_runtime_service import apply_celery_deployment
 from app.services.celery_status_service import get_celery_status
 from app.services.env_definitions_service import get_env_definitions
 from app.services.ldap import ldap_service
@@ -75,6 +77,15 @@ def read_celery_status(
     _: User = Depends(require_permission("settings:view")),
 ):
     return get_celery_status(db)
+
+
+@router.post("/apply-celery", response_model=CeleryApplyOut)
+def apply_celery_workers(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("settings:manage")),
+):
+    """按全局配置重启/扩容 Celery 容器（需挂载 docker.sock，可选 CELERY_DEPLOY_COMPOSE_FILE）。"""
+    return apply_celery_deployment(db)
 
 
 @router.get("", response_model=SystemSettingsOut)

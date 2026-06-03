@@ -75,15 +75,7 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    command:
-      [
-        "celery",
-        "-A",
-        "app.tasks.celery_app.celery_app",
-        "worker",
-        "--loglevel=info",
-        "--concurrency=${CELERY_CONCURRENCY:-2}",
-      ]
+    command: ["/app/scripts/celery-worker-entrypoint.sh"]
 
   frontend:
     image: ${OPS_FRONTEND_IMAGE:-opsplatform-frontend:latest}

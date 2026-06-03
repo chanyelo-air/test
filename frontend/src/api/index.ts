@@ -666,7 +666,19 @@ export interface CeleryStatus {
   broker_reachable: boolean
   worker_online: boolean
   workers: CeleryWorkerStatus[]
+  worker_concurrency: number
+  worker_replicas: number
+  worker_process_count: number
   summary: string
+}
+
+export interface CeleryApplyResult {
+  ok: boolean
+  concurrency: number
+  replicas: number
+  restarted: number
+  worker_containers: number
+  message: string
 }
 
 export interface EnvDefinition {
@@ -686,6 +698,7 @@ export interface PlatformBranding {
 export const settingsApi = {
   get: () => api.get<SystemSettings>('/system/settings'),
   getCeleryStatus: () => api.get<CeleryStatus>('/system/settings/celery-status'),
+  applyCelery: () => api.post<CeleryApplyResult>('/system/settings/apply-celery'),
   getBranding: () => api.get<PlatformBranding>('/system/branding'),
   getEnvDefinitions: () => api.get<EnvDefinition[]>('/system/env-definitions'),
   update: (values: Record<string, string | boolean | number | null>) =>

@@ -28,6 +28,7 @@ const form = ref<Record<string, string | boolean | number | null>>({})
 const touchedSecrets = ref<Record<string, boolean>>({})
 const celeryStatus = ref<CeleryStatus | null>(null)
 const celeryStatusLoading = ref(false)
+const applyingCelery = ref(false)
 
 const canManage = computed(() => auth.hasPermission('settings:manage'))
 const canViewProjects = computed(() => auth.hasPermission('settings:view') || auth.hasPermission('settings:manage'))
@@ -64,7 +65,7 @@ const SECTION_DESCRIPTIONS: Record<string, string> = {
   env: '定义环境标识与显示名称，供「任务配置」与「发布流水线」下拉选择使用。',
   infra: '配置数据库与 Redis。Redis 保存后立即用于发布锁；数据库变更需重启后端。',
   celery:
-    '配置 Celery Broker、启用异步任务、查看 Worker 在线状态；可选 Worker 不可用时回退本地线程（默认关闭，任务保持排队）。Broker 变更需重启后端。',
+    '配置 Broker、Worker 并发数、容器副本数；保存后点「应用 Celery 配置」重启/扩容（需 backend 挂载 docker.sock）。副本数 2 = 2 个 celery 容器。',
   security: '配置审计日志、会话录像保留天数及 Web 终端水印；保存后立即生效。',
   ldap: '配置 LDAP 登录，启用后用户可使用企业目录账号登录平台。',
   webhook: '配置发布审批 Webhook，需审批的发布触发后向企业微信、钉钉等推送验证码。',
@@ -120,6 +121,35 @@ function sourceTagType(field: SystemSettingField) {
   if (field.source === 'db') return 'success'
   if (field.source === 'env') return 'warning'
   return 'info'
+}
+
+async function applyCeleryConfig() {
+  if (!canManage.value) return
+  try {
+    await ElMessageBox.confirm(
+      '将按当前保存的配置重启 Celery 容器；若副本数>1 会尝试 docker compose scale。进行中的任务可能中断，是否继续？',
+      '应用 Celery 配置',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  applyingCelery.value = true
+  try {
+    const { data: saved } = await settingsApi.update(buildPayload('celery'))
+    groups.value = saved.groups
+    const { data } = await settingsApi.applyCelery()
+    if (data.ok) {
+      ElMessage.success(data.message)
+    } else {
+      ElMessage.warning(data.message)
+    }
+    await loadCeleryStatus()
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || e.response?.data?.message || '应用失败')
+  } finally {
+    applyingCelery.value = false
+  }
 }
 
 async function loadCeleryStatus() {
@@ -316,9 +346,17 @@ onMounted(async () => {
             <h3 class="content-title">{{ sectionTitle }}</h3>
             <p v-if="sectionDesc" class="content-desc">{{ sectionDesc }}</p>
           </div>
-          <el-button v-if="isSettingsSection && canManage" :loading="saving" type="primary" @click="save">
-            保存
-          </el-button>
+          <template v-if="isSettingsSection && canManage">
+            <el-button
+              v-if="activeSection === 'celery'"
+              :loading="applyingCelery"
+              style="margin-right: 8px"
+              @click="applyCeleryConfig"
+            >
+              应用 Celery 配置
+            </el-button>
+            <el-button :loading="saving" type="primary" @click="save">保存</el-button>
+          </template>
         </div>
 
         <el-alert
@@ -370,9 +408,15 @@ onMounted(async () => {
               <el-descriptions-item label="Broker">
                 {{ celeryStatus.broker_reachable ? '可达' : '不可达' }}
               </el-descriptions-item>
-              <el-descriptions-item label="Worker" :span="2">
+              <el-descriptions-item label="配置并发">
+                {{ celeryStatus.worker_concurrency }} / 容器
+              </el-descriptions-item>
+              <el-descriptions-item label="配置副本">
+                {{ celeryStatus.worker_replicas }} 个容器
+              </el-descriptions-item>
+              <el-descriptions-item label="Worker 进程" :span="2">
                 <template v-if="celeryStatus.worker_online">
-                  在线（{{ celeryStatus.workers.length }}）
+                  在线 {{ celeryStatus.worker_process_count }} 个
                   <span v-for="w in celeryStatus.workers" :key="w.name" class="worker-chip">{{ w.name }}</span>
                 </template>
                 <span v-else>未响应</span>
@@ -401,8 +445,22 @@ onMounted(async () => {
                   <el-input-number
                     v-model="form[field.key]"
                     :disabled="!canManage"
-                    :min="field.key === 'cloud_sync_auto_interval_minutes' ? 5 : 1"
-                    :max="field.key === 'cloud_sync_auto_interval_minutes' ? 1440 : undefined"
+                    :min="
+                      field.key === 'cloud_sync_auto_interval_minutes'
+                        ? 5
+                        : field.key === 'celery_worker_concurrency'
+                          ? 1
+                          : 1
+                    "
+                    :max="
+                      field.key === 'cloud_sync_auto_interval_minutes'
+                        ? 1440
+                        : field.key === 'celery_worker_concurrency'
+                          ? 32
+                          : field.key === 'celery_worker_replicas'
+                            ? 8
+                            : undefined
+                    "
                   />
                 </template>
                 <template v-else-if="field.type === 'select'">
