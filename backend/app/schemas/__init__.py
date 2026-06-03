@@ -924,6 +924,9 @@ class CeleryStatusOut(BaseModel):
     worker_concurrency: int = 2
     worker_replicas: int = 1
     worker_process_count: int = 0
+    running_container_count: int = 0
+    container_count: int = 0
+    deploy_diagnostics: dict[str, Any] = {}
     summary: str
 
 
@@ -933,7 +936,9 @@ class CeleryApplyOut(BaseModel):
     replicas: int
     restarted: int
     worker_containers: int = 0
+    running_containers: int = 0
     message: str
+    diagnostics: dict[str, Any] = {}
 
 
 class PlatformBrandingOut(BaseModel):

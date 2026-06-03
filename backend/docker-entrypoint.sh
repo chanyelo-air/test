@@ -75,6 +75,11 @@ if { [ -S /var/run/docker.sock ] || [ -S /run/docker.sock ]; } && ! command -v d
   echo "[entrypoint] ERROR: docker.sock 已挂载但容器内无 docker 命令，请无缓存重建 backend 镜像" >&2
   exit 127
 fi
+if { [ -S /var/run/docker.sock ] || [ -S /run/docker.sock ]; } && command -v docker >/dev/null 2>&1; then
+  if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev/null 2>&1; then
+    echo "[entrypoint] WARN: docker.sock 已挂载但无 docker compose / docker-compose，界面一键扩容将失败" >&2
+  fi
+fi
 
 # 仅 backend（uvicorn）启动前初始化数据库；celery 依赖 backend healthy 后启动
 case " $* " in

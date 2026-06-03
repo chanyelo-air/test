@@ -1,7 +1,8 @@
-# 仅启动已构建镜像（需先 build 并 tag，见 .env.example 中 OPS_*_IMAGE）
-#   docker build -t opsplatform-backend:latest ./backend
+# 需先构建镜像（旧镜像无 docker compose 插件，界面 Celery 扩容会失败）：
+#   docker build --no-cache -t opsplatform-backend:latest ./backend
 #   docker build -t opsplatform-frontend:latest ./frontend
 #   docker compose up -d
+# 国内：docker build --build-arg USE_CN_MIRROR=1 --no-cache -t opsplatform-backend:latest ./backend
 
 services:
   postgres:
@@ -41,9 +42,16 @@ services:
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/1
       CELERY_RESULT_BACKEND: redis://redis:6379/2
+      DOCKER_GID: ${DOCKER_GID:-999}
+      CELERY_DEPLOY_HOST_DIR: ${CELERY_DEPLOY_HOST_DIR:-}
+      CELERY_DEPLOY_PROJECT_DIR: ${CELERY_DEPLOY_PROJECT_DIR:-}
+      CELERY_DEPLOY_COMPOSE_FILE: ${CELERY_DEPLOY_COMPOSE_FILE:-}
+      CELERY_DEPLOY_COMPOSE_PROJECT: ${CELERY_DEPLOY_COMPOSE_PROJECT:-}
+      CELERY_DEPLOY_ENV_FILE: ${CELERY_DEPLOY_ENV_FILE:-}
     volumes:
       - backend_data:/app/data
       - ${DOCKER_SOCKET_HOST_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+      - ${CELERY_DEPLOY_HOST_DIR:-.}:${CELERY_DEPLOY_PROJECT_DIR:-/app/deploy}:ro
     group_add:
       - ${DOCKER_GID:-999}
     depends_on:

@@ -32,7 +32,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     APP_ENV=production \
     UVICORN_WORKERS=2 \
     UVICORN_HOST=0.0.0.0 \
-    UVICORN_PORT=8000
+    UVICORN_PORT=8000 \
+    DOCKER_CLI_PLUGIN_EXTRA_DIRS=/usr/local/lib/docker/cli-plugins
 
 WORKDIR /app
 
@@ -64,7 +65,9 @@ RUN if [ "${USE_CN_MIRROR}" = "1" ]; then \
     fi; \
     curl -fsSL "${COMPOSE_URL}" -o /usr/local/lib/docker/cli-plugins/docker-compose; \
     chmod +x /usr/local/lib/docker/cli-plugins/docker-compose; \
+    ln -sf /usr/local/lib/docker/cli-plugins/docker-compose /usr/local/bin/docker-compose; \
     docker compose version; \
+    docker-compose version; \
     if ! getent group app >/dev/null; then groupadd --gid 1000 app; fi; \
     if ! getent passwd app >/dev/null; then useradd --uid 1000 --gid app --create-home --shell /bin/bash app; fi; \
     rm -rf /var/lib/apt/lists/*

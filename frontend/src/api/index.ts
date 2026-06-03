@@ -669,6 +669,9 @@ export interface CeleryStatus {
   worker_concurrency: number
   worker_replicas: number
   worker_process_count: number
+  running_container_count: number
+  container_count: number
+  deploy_diagnostics?: Record<string, unknown>
   summary: string
 }
 
@@ -678,7 +681,9 @@ export interface CeleryApplyResult {
   replicas: number
   restarted: number
   worker_containers: number
+  running_containers: number
   message: string
+  diagnostics?: Record<string, unknown>
 }
 
 export interface EnvDefinition {

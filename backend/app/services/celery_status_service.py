@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from app.services.celery_runtime_service import (
     get_celery_worker_concurrency,
     get_celery_worker_replicas,
+    get_deploy_diagnostics,
+    list_celery_containers,
 )
 from app.services.redis_lock import _broker_reachable, celery_worker_ready
 from app.services.system_settings_service import get_cached, redis_configured
@@ -63,6 +65,20 @@ def get_celery_status(db: Session) -> dict[str, Any]:
 
     concurrency = get_celery_worker_concurrency(db)
     replicas = get_celery_worker_replicas(db)
+    diag = get_deploy_diagnostics()
+    running_count = int(diag.get("running_container_count") or 0)
+    container_count = int(diag.get("container_count") or 0)
+
+    if enabled and broker_reachable and running_count < replicas:
+        summary = (
+            f"配置副本 {replicas}，实际运行容器 {running_count}（共 {container_count} 个 celery 容器记录）。"
+            "请保存后点击「应用 Celery 配置」，并确认 backend 已挂载 docker.sock 与 .env。"
+        )
+    elif enabled and broker_reachable and worker_online:
+        summary = (
+            f"Celery 正常：运行容器 {running_count}/{replicas}，"
+            f"Worker 节点 {len(workers)} 个，每容器并发 {concurrency}。"
+        )
 
     return {
         "enabled": enabled,
@@ -75,6 +91,9 @@ def get_celery_status(db: Session) -> dict[str, Any]:
         "worker_concurrency": concurrency,
         "worker_replicas": replicas,
         "worker_process_count": len(workers),
+        "running_container_count": running_count,
+        "container_count": container_count,
+        "deploy_diagnostics": diag,
         "summary": summary,
     }
 

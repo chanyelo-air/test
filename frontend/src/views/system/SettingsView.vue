@@ -142,7 +142,7 @@ async function applyCeleryConfig() {
     if (data.ok) {
       ElMessage.success(data.message)
     } else {
-      ElMessage.warning(data.message)
+      ElMessageBox.alert(data.message, '应用 Celery 配置', { type: 'warning' })
     }
     await loadCeleryStatus()
   } catch (e: any) {
@@ -414,6 +414,56 @@ onMounted(async () => {
               <el-descriptions-item label="配置副本">
                 {{ celeryStatus.worker_replicas }} 个容器
               </el-descriptions-item>
+              <el-descriptions-item label="实际运行容器">
+                <el-tag
+                  :type="
+                    (celeryStatus.running_container_count ?? 0) >= celeryStatus.worker_replicas
+                      ? 'success'
+                      : 'warning'
+                  "
+                  size="small"
+                >
+                  {{ celeryStatus.running_container_count ?? 0 }} / {{ celeryStatus.worker_replicas }}
+                </el-tag>
+              </el-descriptions-item>
+              <el-descriptions-item label="Docker" :span="2">
+                <span v-if="celeryStatus.deploy_diagnostics?.docker_usable">socket 可用</span>
+                <span v-else class="text-warn">socket 不可用 — 无法自动扩容</span>
+                <span v-if="celeryStatus.deploy_diagnostics?.compose_cli">
+                  · {{ celeryStatus.deploy_diagnostics.compose_cli }}
+                </span>
+                <span
+                  v-else-if="celeryStatus.deploy_diagnostics?.compose_cli_available === false"
+                  class="text-warn"
+                >
+                  · 无 compose CLI，需重建 backend 镜像
+                </span>
+                <span v-if="celeryStatus.deploy_diagnostics?.compose_project_dir">
+                  · 目录 {{ celeryStatus.deploy_diagnostics.compose_project_dir }}
+                </span>
+                <span
+                  v-if="celeryStatus.deploy_diagnostics?.compose_project_dir_exists === false"
+                  class="text-warn"
+                >
+                  · 未配置 CELERY_DEPLOY_HOST_DIR（须与宿主机绝对路径一致）
+                </span>
+                <span v-if="celeryStatus.deploy_diagnostics?.compose_env_exists === false" class="text-warn">
+                  · 缺少 .env
+                </span>
+              </el-descriptions-item>
+              <el-descriptions-item
+                v-if="celeryStatus.deploy_diagnostics?.containers?.length"
+                label="容器列表"
+                :span="2"
+              >
+                <span
+                  v-for="c in celeryStatus.deploy_diagnostics.containers"
+                  :key="c.id"
+                  class="worker-chip"
+                >
+                  {{ c.name }} ({{ c.status }})
+                </span>
+              </el-descriptions-item>
               <el-descriptions-item label="Worker 进程" :span="2">
                 <template v-if="celeryStatus.worker_online">
                   在线 {{ celeryStatus.worker_process_count }} 个
@@ -646,5 +696,9 @@ onMounted(async () => {
   color: var(--el-text-color-secondary);
   background: var(--el-fill-color-light);
   border-radius: 4px;
+}
+
+.text-warn {
+  color: var(--el-color-warning);
 }
 </style>
