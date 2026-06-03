@@ -45,7 +45,8 @@ from app.services.pipeline_approval import (
 )
 from app.services.pipeline_run_control import stop_run_build
 from app.services.pipeline_service import pipeline_service, prune_all_pipeline_runs, prune_pipeline_runs
-from app.services.redis_lock import celery_available, celery_worker_ready, is_pipeline_locked, pipeline_lock, release_pipeline_lock
+from app.services.celery_status_service import resolve_pipeline_dispatch_mode
+from app.services.redis_lock import is_pipeline_locked, pipeline_lock, release_pipeline_lock
 from app.services.ws_manager import pipeline_ws_manager
 
 router = APIRouter(prefix="/pipeline", tags=["发布流水线"])
@@ -182,17 +183,20 @@ def _mark_run_queued(run_id: int) -> None:
         db.close()
 
 
-def _fallback_if_still_pending(run_id: int) -> None:
-    """Celery 投递后 45 秒内 Worker 未开始执行时，改由本地线程跑发布。"""
+def _fail_dispatch(run_id: int, message: str) -> None:
     db = SessionLocal()
     try:
         run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
-        if not run or run.status not in ("pending", "queued") or run.current_step:
+        if not run:
             return
-        _append_run_log(run_id, "Celery 超时未执行（45s），改用本地线程执行…")
+        run.status = "failed"
+        run.finished_at = datetime.now(timezone.utc)
+        prefix = run.logs or ""
+        run.logs = f"{prefix}\nERROR: {message}".strip()
+        db.commit()
+        release_pipeline_lock(run.project_id, run.app_id)
     finally:
         db.close()
-    _dispatch_pipeline(run_id)
 
 
 def _dispatch_run_async(run_id: int, prefer_celery: bool) -> None:
@@ -204,11 +208,22 @@ def _dispatch_run_async(run_id: int, prefer_celery: bool) -> None:
             apply_celery_config()
             async_result = run_pipeline_task.delay(run_id)
             _mark_run_queued(run_id)
-            _append_run_log(run_id, f"已通过 Celery 投递，任务 ID {async_result.id}，等待 Worker 执行（45s 超时回退本地）…")
-            threading.Timer(45.0, _fallback_if_still_pending, args=(run_id,)).start()
+            _append_run_log(
+                run_id,
+                f"已通过 Celery 投递，任务 ID {async_result.id}，等待 Worker 执行…",
+            )
             return
         except Exception as exc:
-            _append_run_log(run_id, f"Celery 投递失败，改用本地线程执行: {exc}")
+            db = SessionLocal()
+            try:
+                mode, _ = resolve_pipeline_dispatch_mode(db)
+            finally:
+                db.close()
+            if mode == "local":
+                _append_run_log(run_id, f"Celery 投递失败，改用本地线程执行: {exc}")
+            else:
+                _fail_dispatch(run_id, f"Celery 投递失败: {exc}")
+                return
     db = SessionLocal()
     try:
         run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
@@ -226,10 +241,17 @@ def schedule_pipeline_run(run_id: int) -> None:
 
 
 def _begin_pipeline_run_auto(run_id: int) -> None:
-    use_celery = celery_worker_ready()
-    if celery_available() and not use_celery:
-        _append_run_log(run_id, "Celery 已启用但 Worker 未响应，改用本地线程执行…")
-    _begin_pipeline_run(run_id, use_celery)
+    db = SessionLocal()
+    try:
+        mode, log = resolve_pipeline_dispatch_mode(db)
+    finally:
+        db.close()
+    if log:
+        _append_run_log(run_id, log)
+    if mode == "fail":
+        _fail_dispatch(run_id, log or "Celery 不可用")
+        return
+    _begin_pipeline_run(run_id, prefer_celery=(mode == "celery"))
 
 
 def _begin_pipeline_run(run_id: int, prefer_celery: bool) -> None:
@@ -290,8 +312,12 @@ def recover_stale_pipeline_runs() -> None:
             )
             if not runs:
                 return
-            prefer_celery = celery_worker_ready()
+            mode, _ = resolve_pipeline_dispatch_mode(db)
+            prefer_celery = mode == "celery"
             for run in runs:
+                if mode == "fail":
+                    _fail_dispatch(run.id, "启动恢复：Celery 不可用")
+                    continue
                 threading.Thread(
                     target=_dispatch_run_async,
                     args=(run.id, prefer_celery),

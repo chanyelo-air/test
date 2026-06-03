@@ -908,6 +908,22 @@ class SystemSettingsUpdate(BaseModel):
     values: dict[str, str | bool | int | None]
 
 
+class CeleryWorkerStatusOut(BaseModel):
+    name: str
+    status: str
+
+
+class CeleryStatusOut(BaseModel):
+    enabled: bool
+    fallback_local_enabled: bool
+    redis_configured: bool
+    broker_configured: bool
+    broker_reachable: bool
+    worker_online: bool
+    workers: list[CeleryWorkerStatusOut]
+    summary: str
+
+
 class PlatformBrandingOut(BaseModel):
     name: str
     subtitle: str

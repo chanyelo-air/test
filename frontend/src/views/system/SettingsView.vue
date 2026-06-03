@@ -9,7 +9,7 @@ import ProjectConfigPanel from '@/components/ProjectConfigPanel.vue'
 import PlatformLogoUpload from '@/components/PlatformLogoUpload.vue'
 import PlatformEnvDefinitions from '@/components/PlatformEnvDefinitions.vue'
 import CloudSyncRulesPanel from '@/components/CloudSyncRulesPanel.vue'
-import { settingsApi, type SystemSettingField, type SystemSettingGroup } from '@/api'
+import { settingsApi, type CeleryStatus, type SystemSettingField, type SystemSettingGroup } from '@/api'
 import { useEnvDefinitionsStore } from '@/stores/envDefinitions'
 
 const route = useRoute()
@@ -26,6 +26,8 @@ const activeSection = ref('projects')
 const groups = ref<SystemSettingGroup[]>([])
 const form = ref<Record<string, string | boolean | number | null>>({})
 const touchedSecrets = ref<Record<string, boolean>>({})
+const celeryStatus = ref<CeleryStatus | null>(null)
+const celeryStatusLoading = ref(false)
 
 const canManage = computed(() => auth.hasPermission('settings:manage'))
 const canViewProjects = computed(() => auth.hasPermission('settings:view') || auth.hasPermission('settings:manage'))
@@ -60,7 +62,8 @@ const SECTION_DESCRIPTIONS: Record<string, string> = {
   projects: '管理业务项目空间，顶栏「当前项目」切换后，CMDB、发布、作业等模块均按所选项目隔离。',
   platform: '配置平台名称、Logo、登录页文案等全局展示信息。留空项将使用环境变量或系统默认值。',
   env: '定义环境标识与显示名称，供「任务配置」与「发布流水线」下拉选择使用。',
-  infra: '配置数据库、Redis 与 Celery。Redis 保存后立即用于发布锁；数据库与 Celery Broker 变更需重启后端。',
+  infra: '配置数据库与 Redis。Redis 保存后立即用于发布锁；数据库与 Celery Broker 变更需重启后端。',
+  celery: '启用 Celery、查看 Worker 状态，并可选择是否在 Worker 不可用时回退到 Backend 本地线程（默认关闭，任务保持排队）。',
   security: '配置审计日志、会话录像保留天数及 Web 终端水印；保存后立即生效。',
   ldap: '配置 LDAP 登录，启用后用户可使用企业目录账号登录平台。',
   webhook: '配置发布审批 Webhook，需审批的发布触发后向企业微信、钉钉等推送验证码。',
@@ -116,6 +119,19 @@ function sourceTagType(field: SystemSettingField) {
   if (field.source === 'db') return 'success'
   if (field.source === 'env') return 'warning'
   return 'info'
+}
+
+async function loadCeleryStatus() {
+  celeryStatusLoading.value = true
+  try {
+    const { data } = await settingsApi.getCeleryStatus()
+    celeryStatus.value = data
+  } catch (e: any) {
+    celeryStatus.value = null
+    ElMessage.error(e.response?.data?.detail || '获取 Celery 状态失败')
+  } finally {
+    celeryStatusLoading.value = false
+  }
 }
 
 async function load() {
@@ -197,6 +213,9 @@ async function save() {
     if (sectionKey === 'env') {
       await envDefinitions.load()
     }
+    if (sectionKey === 'celery') {
+      await loadCeleryStatus()
+    }
   } catch (e: any) {
     ElMessage.error(e.response?.data?.detail || '保存失败')
   } finally {
@@ -258,6 +277,10 @@ watch(
   () => ensureActiveSection(),
 )
 
+watch(activeSection, (key) => {
+  if (key === 'celery') void loadCeleryStatus()
+})
+
 onMounted(async () => {
   await edition.load()
   await load()
@@ -305,6 +328,46 @@ onMounted(async () => {
         <ProjectConfigPanel v-if="activeSection === 'projects'" />
 
         <el-form v-else-if="activeGroup" label-width="160px" class="settings-form">
+          <el-card
+            v-if="activeGroup.key === 'celery'"
+            v-loading="celeryStatusLoading"
+            shadow="never"
+            class="celery-status-card"
+          >
+            <template #header>
+              <div class="celery-status-header">
+                <span>运行状态</span>
+                <el-button size="small" @click="loadCeleryStatus">刷新</el-button>
+              </div>
+            </template>
+            <p v-if="celeryStatus" class="celery-summary">{{ celeryStatus.summary }}</p>
+            <el-descriptions v-if="celeryStatus" :column="2" border size="small">
+              <el-descriptions-item label="启用 Celery">
+                <el-tag :type="celeryStatus.enabled ? 'success' : 'info'" size="small">
+                  {{ celeryStatus.enabled ? '是' : '否' }}
+                </el-tag>
+              </el-descriptions-item>
+              <el-descriptions-item label="本地回退">
+                <el-tag :type="celeryStatus.fallback_local_enabled ? 'warning' : 'info'" size="small">
+                  {{ celeryStatus.fallback_local_enabled ? '已开启' : '已关闭' }}
+                </el-tag>
+              </el-descriptions-item>
+              <el-descriptions-item label="Redis">
+                {{ celeryStatus.redis_configured ? '已配置' : '未配置' }}
+              </el-descriptions-item>
+              <el-descriptions-item label="Broker">
+                {{ celeryStatus.broker_reachable ? '可达' : '不可达' }}
+              </el-descriptions-item>
+              <el-descriptions-item label="Worker" :span="2">
+                <template v-if="celeryStatus.worker_online">
+                  在线（{{ celeryStatus.workers.length }}）
+                  <span v-for="w in celeryStatus.workers" :key="w.name" class="worker-chip">{{ w.name }}</span>
+                </template>
+                <span v-else>未响应</span>
+              </el-descriptions-item>
+            </el-descriptions>
+          </el-card>
+
           <template v-for="field in activeGroup.fields" :key="field.key">
             <el-form-item v-if="field.type === 'logo' && edition.hasFeature('branding')" :label="field.label">
               <PlatformLogoUpload v-model="form[field.key]" :disabled="!canManage" />
@@ -485,5 +548,33 @@ onMounted(async () => {
   color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.celery-status-card {
+  margin-bottom: 20px;
+  max-width: 760px;
+}
+
+.celery-status-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.celery-summary {
+  margin: 0 0 12px;
+  color: var(--el-text-color-regular);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.worker-chip {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+  background: var(--el-fill-color-light);
+  border-radius: 4px;
 }
 </style>

@@ -6,7 +6,15 @@ from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.middleware.permissions import require_permission
 from app.models import User
-from app.schemas import EnvDefinitionOut, MessageOut, PlatformBrandingOut, SystemSettingsOut, SystemSettingsUpdate
+from app.schemas import (
+    CeleryStatusOut,
+    EnvDefinitionOut,
+    MessageOut,
+    PlatformBrandingOut,
+    SystemSettingsOut,
+    SystemSettingsUpdate,
+)
+from app.services.celery_status_service import get_celery_status
 from app.services.env_definitions_service import get_env_definitions
 from app.services.ldap import ldap_service
 from app.services.pipeline_approval import generate_verification_code
@@ -59,6 +67,14 @@ def remove_platform_logo(
 ):
     delete_branding_logo(db)
     return MessageOut(message="Logo 已删除")
+
+
+@router.get("/celery-status", response_model=CeleryStatusOut)
+def read_celery_status(
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("settings:view")),
+):
+    return get_celery_status(db)
 
 
 @router.get("", response_model=SystemSettingsOut)

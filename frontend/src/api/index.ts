@@ -653,6 +653,22 @@ export interface SystemSettings {
   groups: SystemSettingGroup[]
 }
 
+export interface CeleryWorkerStatus {
+  name: string
+  status: string
+}
+
+export interface CeleryStatus {
+  enabled: boolean
+  fallback_local_enabled: boolean
+  redis_configured: boolean
+  broker_configured: boolean
+  broker_reachable: boolean
+  worker_online: boolean
+  workers: CeleryWorkerStatus[]
+  summary: string
+}
+
 export interface EnvDefinition {
   code: string
   label: string
@@ -669,6 +685,7 @@ export interface PlatformBranding {
 
 export const settingsApi = {
   get: () => api.get<SystemSettings>('/system/settings'),
+  getCeleryStatus: () => api.get<CeleryStatus>('/system/settings/celery-status'),
   getBranding: () => api.get<PlatformBranding>('/system/branding'),
   getEnvDefinitions: () => api.get<EnvDefinition[]>('/system/env-definitions'),
   update: (values: Record<string, string | boolean | number | null>) =>
