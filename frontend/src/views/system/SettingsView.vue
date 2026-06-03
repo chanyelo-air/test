@@ -62,8 +62,9 @@ const SECTION_DESCRIPTIONS: Record<string, string> = {
   projects: '管理业务项目空间，顶栏「当前项目」切换后，CMDB、发布、作业等模块均按所选项目隔离。',
   platform: '配置平台名称、Logo、登录页文案等全局展示信息。留空项将使用环境变量或系统默认值。',
   env: '定义环境标识与显示名称，供「任务配置」与「发布流水线」下拉选择使用。',
-  infra: '配置数据库与 Redis。Redis 保存后立即用于发布锁；数据库与 Celery Broker 变更需重启后端。',
-  celery: '启用 Celery、查看 Worker 状态，并可选择是否在 Worker 不可用时回退到 Backend 本地线程（默认关闭，任务保持排队）。',
+  infra: '配置数据库与 Redis。Redis 保存后立即用于发布锁；数据库变更需重启后端。',
+  celery:
+    '配置 Celery Broker、启用异步任务、查看 Worker 在线状态；可选 Worker 不可用时回退本地线程（默认关闭，任务保持排队）。Broker 变更需重启后端。',
   security: '配置审计日志、会话录像保留天数及 Web 终端水印；保存后立即生效。',
   ldap: '配置 LDAP 登录，启用后用户可使用企业目录账号登录平台。',
   webhook: '配置发布审批 Webhook，需审批的发布触发后向企业微信、钉钉等推送验证码。',
@@ -154,6 +155,9 @@ async function load() {
     form.value = next
     touchedSecrets.value = {}
     ensureActiveSection()
+    if (activeSection.value === 'celery') {
+      await loadCeleryStatus()
+    }
   } catch (e: any) {
     ElMessage.error(e.response?.data?.detail || '加载配置失败')
   } finally {
@@ -321,7 +325,15 @@ onMounted(async () => {
           v-if="isSettingsSection && hasRestartFields && activeSection === 'infra'"
           type="info"
           :closable="false"
-          title="数据库与 Celery Broker 变更需重启后端服务后生效"
+          title="数据库连接变更需重启后端服务后生效"
+          style="margin-bottom: 16px"
+        />
+
+        <el-alert
+          v-if="isSettingsSection && hasRestartFields && activeSection === 'celery'"
+          type="info"
+          :closable="false"
+          title="Celery Broker / Result Backend 变更需重启 backend 与 celery 容器后生效"
           style="margin-bottom: 16px"
         />
 
