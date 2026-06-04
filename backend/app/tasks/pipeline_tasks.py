@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from app.core.database import SessionLocal
+from app.services.pipeline_result_notify import notify_pipeline_result
 from app.services.pipeline_service import pipeline_service, prune_pipeline_runs
 from app.services.redis_lock import pipeline_lock
 from app.tasks.celery_app import celery_app
@@ -38,6 +39,7 @@ def run_pipeline_task(self, run_id: int) -> dict:
         run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
         if run and run.status in _TERMINAL_STATUSES and prune_pipeline_runs(db, run.app_env_id):
             db.commit()
+        notify_pipeline_result(run_id)
         return result
     finally:
         db.close()

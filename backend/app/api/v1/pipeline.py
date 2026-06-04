@@ -19,7 +19,9 @@ from app.schemas import (
     HarborReposSearchOut,
     HarborTagsOut,
     PipelineApprovalBody,
+    PipelineArtifactVersionOut,
     PipelineRejectBody,
+    PipelineRollbackToVersion,
     PipelineRunDetailOut,
     PipelineRunOut,
     PipelineTrigger,
@@ -43,6 +45,8 @@ from app.services.pipeline_approval import (
     send_approval_webhook,
     verify_run_approval_code,
 )
+from app.services.pipeline_artifact_service import build_rollback_run, list_artifact_versions
+from app.services.pipeline_result_notify import notify_pipeline_result
 from app.services.pipeline_run_control import stop_run_build
 from app.services.pipeline_service import pipeline_service, prune_all_pipeline_runs, prune_pipeline_runs
 from app.services.celery_status_service import resolve_pipeline_dispatch_mode
@@ -111,6 +115,7 @@ def _dispatch_pipeline(run_id: int) -> None:
                 run.finished_at = datetime.now(timezone.utc)
                 db.commit()
         _prune_after_run(db, run_id)
+        notify_pipeline_result(run_id)
     finally:
         db.close()
 
@@ -133,6 +138,7 @@ def _dispatch_manual_rollback(run_id: int) -> None:
                 run.logs = f"{prefix}\nERROR: {exc}".strip()
                 run.finished_at = datetime.now(timezone.utc)
                 db.commit()
+        notify_pipeline_result(run_id)
     finally:
         db.close()
 
@@ -195,6 +201,7 @@ def _fail_dispatch(run_id: int, message: str) -> None:
         run.logs = f"{prefix}\nERROR: {message}".strip()
         db.commit()
         release_pipeline_lock(run.project_id, run.app_id)
+        notify_pipeline_result(run_id)
     finally:
         db.close()
 
@@ -383,6 +390,10 @@ def _run_out(db: Session, run: PipelineRun, *, include_logs: bool = False) -> Pi
         "build_id": getattr(run, "build_id", None),
         "publish_target": getattr(run, "publish_target", None),
         "artifact_type": getattr(run, "artifact_type", None),
+        "git_commit_sha": getattr(run, "git_commit_sha", None),
+        "resolved_image_ref": getattr(run, "resolved_image_ref", None),
+        "artifact_path": getattr(run, "artifact_path", None),
+        "rollback_source_run_id": getattr(run, "rollback_source_run_id", None),
         "status": run.status,
         "current_step": run.current_step,
         "created_at": _utc_dt(run.created_at),
@@ -434,7 +445,7 @@ def list_git_refs(
     repo_url = (env.git_repo_url or "").strip()
     if not repo_url:
         raise HTTPException(status_code=400, detail="任务未配置 Git 仓库地址")
-    auth = resolve_git_auth(db, getattr(env, "git_credential_id", None))
+    auth = resolve_git_auth(db, getattr(env, "git_registry_id", None))
     refs = list_remote_refs(
         repo_url,
         username=auth.username if auth else None,
@@ -734,6 +745,90 @@ def trigger_pipeline(
     return detail
 
 
+@router.get("/artifact-versions", response_model=list[PipelineArtifactVersionOut])
+def get_artifact_versions(
+    app_env_id: int,
+    project_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("pipeline:view")),
+):
+    if not auth_engine.can_access_project(db, user, project_id, "access"):
+        raise HTTPException(status_code=403, detail="无权访问该项目")
+    env = db.query(AppEnv).filter(AppEnv.id == app_env_id).first()
+    if not env:
+        raise HTTPException(status_code=404, detail="任务环境不存在")
+    app = db.query(App).filter(App.id == env.app_id, App.project_id == project_id).first()
+    if not app:
+        raise HTTPException(status_code=404, detail="应用不属于当前项目")
+    if not auth_engine.has_app_scope(db, user, app.id):
+        raise HTTPException(status_code=403, detail="无权访问该应用")
+    items = list_artifact_versions(db, project_id, app_env_id)
+    return [PipelineArtifactVersionOut(**item) for item in items]
+
+
+@router.post("/rollback-to-version", response_model=PipelineRunDetailOut, status_code=status.HTTP_201_CREATED)
+def rollback_to_version(
+    body: PipelineRollbackToVersion,
+    project_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("pipeline:deploy")),
+):
+    if not auth_engine.can_access_project(db, user, project_id, "access"):
+        raise HTTPException(status_code=403, detail="无权访问该项目")
+    env = db.query(AppEnv).filter(AppEnv.id == body.app_env_id).first()
+    if not env:
+        raise HTTPException(status_code=404, detail="任务环境不存在")
+    app = db.query(App).filter(App.id == env.app_id, App.project_id == project_id).first()
+    if not app:
+        raise HTTPException(status_code=404, detail="应用不属于当前项目")
+    if not auth_engine.has_app_scope(db, user, app.id):
+        raise HTTPException(status_code=403, detail="无权访问该应用")
+
+    target = (
+        db.query(PipelineRun)
+        .filter(
+            PipelineRun.id == body.target_run_id,
+            PipelineRun.project_id == project_id,
+            PipelineRun.app_env_id == body.app_env_id,
+            PipelineRun.status == "success",
+        )
+        .first()
+    )
+    if not target:
+        raise HTTPException(status_code=404, detail="目标版本不存在或不可回滚")
+
+    if is_pipeline_locked(project_id, app.id):
+        raise HTTPException(status_code=409, detail="该应用正在发布中，请稍后再试")
+
+    _cancel_stale_dispatch_runs(db, project_id, app.id)
+
+    active = (
+        db.query(PipelineRun)
+        .filter(
+            PipelineRun.project_id == project_id,
+            PipelineRun.app_id == app.id,
+            PipelineRun.status.in_(("pending", "running")),
+        )
+        .first()
+    )
+    if active:
+        raise HTTPException(status_code=409, detail=f"该应用有进行中的发布 #{active.id}，请稍后再试")
+
+    build_number = _next_build_number(db, env.id)
+    run = build_rollback_run(
+        db,
+        project_id=project_id,
+        target=target,
+        user_id=user.id,
+        next_build_number=build_number,
+    )
+    db.commit()
+    db.refresh(run)
+    detail = _run_detail(db, run)
+    schedule_pipeline_run(run.id)
+    return detail
+
+
 @router.post("/runs/{run_id}/resend-approval-code", response_model=PipelineRunDetailOut)
 def resend_approval_code(
     run_id: int,
@@ -834,6 +929,7 @@ def reject_pipeline(
     run.logs = (run.logs or "") + f"\n审批驳回 · 审批人 {user.username} · 原因：{reason}"
     db.commit()
     _prune_after_run(db, run_id)
+    notify_pipeline_result(run_id)
     db.refresh(run)
     return _run_detail(db, run)
 
@@ -891,6 +987,7 @@ def cancel_pipeline(
     run.logs = ((run.logs or "") + cancel_log).strip()
     db.commit()
     _prune_after_run(db, run_id)
+    notify_pipeline_result(run_id)
     db.refresh(run)
     return _run_detail(db, run)
 

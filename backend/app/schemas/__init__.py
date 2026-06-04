@@ -86,6 +86,23 @@ class PermissionOut(BaseModel):
     description: str | None = None
 
 
+class PermissionNavLabelOut(BaseModel):
+    name: str | None = None
+    description: str | None = None
+
+
+class PermissionNavChildOut(BaseModel):
+    title: str
+    codes: list[str]
+    labels: dict[str, PermissionNavLabelOut] = Field(default_factory=dict)
+
+
+class PermissionNavGroupOut(BaseModel):
+    key: str
+    title: str
+    codes: list[str] = []
+    children: list[PermissionNavChildOut] = []
+
 class MenuItem(BaseModel):
     path: str
     title: str
@@ -213,6 +230,7 @@ class HostOut(BaseModel):
     inner_ip: str | None
     outer_ip: str | None
     is_alive: bool
+    last_probed_at: datetime | None = None
     meta: dict[str, Any] | None = None
 
 
@@ -264,6 +282,41 @@ class AssetGrantResourcesOut(BaseModel):
     hosts: list[dict]
     apps: list[dict]
     jobs: list[dict]
+
+
+class AccessRequestCreate(BaseModel):
+    project_id: int
+    target_host_ids: list[int] = Field(default_factory=list)
+    target_app_ids: list[int] = Field(default_factory=list)
+    allow_actions: list[str] = Field(default_factory=list)
+    reason: str
+
+
+class AccessRequestDecision(BaseModel):
+    comment: str | None = None
+
+
+class AccessRequestOut(BaseModel):
+    id: int
+    applicant_id: int
+    applicant_name: str | None = None
+    applicant_display_name: str | None = None
+    project_id: int
+    project_name: str | None = None
+    reason: str
+    status: str
+    target_host_ids: list[int]
+    target_app_ids: list[int]
+    target_host_labels: list[str] = Field(default_factory=list)
+    target_app_labels: list[str] = Field(default_factory=list)
+    allow_actions: list[str]
+    approver_id: int | None = None
+    approver_name: str | None = None
+    approve_comment: str | None = None
+    grant_ids: list[int] = Field(default_factory=list)
+    created_at: datetime
+    updated_at: datetime
+    resolved_at: datetime | None = None
 
 
 class ProjectCreate(BaseModel):
@@ -335,7 +388,7 @@ class AppEnvCreate(BaseModel):
     registry_id: int | None = None
     image_repo: str | None = None
     git_repo_url: str | None = None
-    git_credential_id: int | None = None
+    git_registry_id: int | None = None
     git_workdir: str | None = None
     git_ref_mode: str = "both"
     git_ref_filter: str | None = None
@@ -372,8 +425,8 @@ class AppEnvOut(BaseModel):
     registry_name: str | None = None
     image_repo: str | None
     git_repo_url: str | None = None
-    git_credential_id: int | None = None
-    git_credential_name: str | None = None
+    git_registry_id: int | None = None
+    git_registry_name: str | None = None
     git_workdir: str | None = None
     git_ref_mode: str = "both"
     git_ref_filter: str | None = None
@@ -405,7 +458,7 @@ class AppEnvUpdate(BaseModel):
     registry_id: int | None = None
     image_repo: str | None = None
     git_repo_url: str | None = None
-    git_credential_id: int | None = None
+    git_registry_id: int | None = None
     git_workdir: str | None = None
     git_ref_mode: str | None = None
     git_ref_filter: str | None = None
@@ -444,6 +497,26 @@ class PipelineTrigger(BaseModel):
     app_env_id: int
     image_tag: str
     git_ref_type: str | None = None
+
+
+class HostProbeBody(BaseModel):
+    host_ids: list[int] = Field(default_factory=list)
+
+
+class HostProbeResultOut(BaseModel):
+    host_id: int
+    host_name: str
+    is_alive: bool
+    probe_method: str
+    error: str | None = None
+    last_probed_at: datetime | None = None
+
+
+class HostProbeBatchOut(BaseModel):
+    total: int
+    online: int
+    offline: int
+    results: list[HostProbeResultOut] = []
 
 
 class GitRefOut(BaseModel):
@@ -501,7 +574,7 @@ class HarborReposSearchOut(BaseModel):
 class RegistryCreate(BaseModel):
     name: str
     provider: str
-    registry_url: str
+    registry_url: str = ""
     namespace: str | None = None
     username: str | None = None
     secret: str
@@ -570,6 +643,10 @@ class PipelineRunOut(BaseModel):
     build_id: str | None = None
     publish_target: str | None = None
     artifact_type: str | None = None
+    git_commit_sha: str | None = None
+    resolved_image_ref: str | None = None
+    artifact_path: str | None = None
+    rollback_source_run_id: int | None = None
     status: str
     current_step: str | None
     created_at: datetime
@@ -587,6 +664,26 @@ class PipelineRunOut(BaseModel):
 
 class PipelineRunDetailOut(PipelineRunOut):
     logs: str | None = None
+
+
+class PipelineArtifactVersionOut(BaseModel):
+    run_id: int
+    build_number: int | None = None
+    image_tag: str
+    deploy_type: str = "docker"
+    git_ref_type: str | None = None
+    git_commit_sha: str | None = None
+    resolved_image_ref: str | None = None
+    artifact_type: str | None = None
+    artifact_path: str | None = None
+    created_at: datetime
+    triggered_by_username: str | None = None
+    is_latest_success: bool = False
+
+
+class PipelineRollbackToVersion(BaseModel):
+    app_env_id: int
+    target_run_id: int
 
 
 class MessageOut(BaseModel):
@@ -624,6 +721,128 @@ class JobTemplateOut(BaseModel):
     updated_at: datetime
 
 
+class JobScheduleCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=255)
+    template_id: int | None = None
+    script: str | None = None
+    host_ids: list[int] = Field(min_length=1)
+    timeout_seconds: int | None = Field(default=None, ge=10, le=3600)
+    cron_expression: str = Field(min_length=9, max_length=128)
+    timezone: str = Field(default="Asia/Shanghai", max_length=64)
+    is_enabled: bool = True
+
+
+class JobScheduleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    description: str | None = Field(default=None, max_length=255)
+    template_id: int | None = None
+    script: str | None = None
+    host_ids: list[int] | None = Field(default=None, min_length=1)
+    timeout_seconds: int | None = Field(default=None, ge=10, le=3600)
+    cron_expression: str | None = Field(default=None, min_length=9, max_length=128)
+    timezone: str | None = Field(default=None, max_length=64)
+    is_enabled: bool | None = None
+
+
+class JobScheduleOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    description: str | None
+    template_id: int | None
+    script: str
+    host_ids: list[int]
+    timeout_seconds: int
+    cron_expression: str
+    timezone: str
+    is_enabled: bool
+    created_by: int
+    last_run_at: datetime | None
+    last_run_status: str | None
+    last_job_run_id: int | None
+    next_run_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class JobMarketplaceCategoryOut(BaseModel):
+    key: str
+    label: str
+
+
+class JobMarketplaceTemplateOut(BaseModel):
+    key: str
+    name: str
+    category: str
+    category_label: str
+    description: str
+    script: str
+    timeout_seconds: int
+    tags: list[str] = []
+
+
+class JobMarketplaceCategoryAdminOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    key: str
+    label: str
+    sort_order: int
+    is_active: bool
+
+
+class JobMarketplaceCategoryCreate(BaseModel):
+    key: str = Field(min_length=1, max_length=64)
+    label: str = Field(min_length=1, max_length=64)
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class JobMarketplaceCategoryUpdate(BaseModel):
+    label: str | None = Field(default=None, min_length=1, max_length=64)
+    sort_order: int | None = None
+    is_active: bool | None = None
+
+
+class JobMarketplaceTemplateAdminOut(BaseModel):
+    id: int
+    key: str
+    name: str
+    category: str
+    category_label: str
+    description: str
+    script: str
+    timeout_seconds: int
+    tags: list[str] = []
+    sort_order: int
+    is_active: bool
+
+
+class JobMarketplaceTemplateCreate(BaseModel):
+    key: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=1, max_length=128)
+    category_key: str = Field(min_length=1, max_length=64)
+    description: str = ""
+    script: str
+    timeout_seconds: int = Field(default=120, ge=10, le=3600)
+    tags: list[str] = []
+    sort_order: int = 0
+    is_active: bool = True
+
+
+class JobMarketplaceTemplateUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=128)
+    category_key: str | None = Field(default=None, min_length=1, max_length=64)
+    description: str | None = None
+    script: str | None = None
+    timeout_seconds: int | None = Field(default=None, ge=10, le=3600)
+    tags: list[str] | None = None
+    sort_order: int | None = None
+    is_active: bool | None = None
+
+
 class JobRunTrigger(BaseModel):
     name: str | None = None
     template_id: int | None = None
@@ -653,6 +872,7 @@ class JobRunOut(BaseModel):
     name: str
     script: str
     template_id: int | None
+    schedule_id: int | None = None
     host_ids: list[int]
     timeout_seconds: int
     status: str
@@ -695,6 +915,10 @@ class RecentJobRunOut(BaseModel):
 class DashboardStatsOut(BaseModel):
     project_count: int
     host_count: int
+    host_online_count: int = 0
+    host_offline_count: int = 0
+    host_unknown_count: int = 0
+    host_online_rate: float | None = None
     app_count: int
     credential_count: int
     pipeline_running: int
@@ -811,6 +1035,35 @@ class SftpReadOut(BaseModel):
 class SftpWrite(BaseModel):
     path: str
     content: str
+
+
+class SftpUploadInit(BaseModel):
+    path: str = "/"
+    filename: str = Field(min_length=1, max_length=255)
+    total_size: int = Field(gt=0)
+    upload_id: str | None = None
+
+
+class SftpUploadInitOut(BaseModel):
+    upload_id: str
+    chunk_size: int
+    received_bytes: int
+    total_size: int
+    resumed: bool = False
+
+
+class SftpUploadChunkOut(BaseModel):
+    upload_id: str
+    received_bytes: int
+    total_size: int
+
+
+class SftpUploadStatusOut(BaseModel):
+    upload_id: str
+    filename: str
+    received_bytes: int
+    total_size: int
+    complete: bool
 
 
 class CloudSyncRequest(BaseModel):

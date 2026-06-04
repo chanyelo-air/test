@@ -56,8 +56,14 @@ function openHost(host: TerminalHost) {
     return
   }
   const tabId = terminalStore.openHost(host)
-  setTimeout(() => ensureSession(tabId), 50)
-  sessions.get(tabId)?.sendResize()
+  activateSession(tabId)
+}
+
+function activateSession(tabId: string) {
+  setTimeout(() => {
+    ensureSession(tabId)
+    sessions.get(tabId)?.sendResize()
+  }, 50)
 }
 
 function ensureSession(tabId: string) {
@@ -72,7 +78,7 @@ function ensureSession(tabId: string) {
 
 function switchTo(tabId: string) {
   terminalStore.setActive(tabId)
-  sessions.get(tabId)?.sendResize()
+  activateSession(tabId)
 }
 
 function closeTab(tabId: string) {
@@ -149,7 +155,7 @@ defineExpose({ openHost, switchTo, closeTab, disposeAll, resetAll, resizeActive 
           <div
             :ref="(el) => setContainerRef(el as HTMLElement, tab.tabId)"
             class="xterm-container"
-            @click="sessions.get(tab.tabId)?.sendResize()"
+            @click="() => { sessions.get(tab.tabId)?.focus(); sessions.get(tab.tabId)?.sendResize() }"
           />
           <TerminalWatermark v-if="watermarkEnabled" />
         </div>

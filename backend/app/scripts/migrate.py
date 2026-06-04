@@ -85,6 +85,11 @@ def run_light_migrations() -> None:
         if "encrypted_passphrase" not in columns:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE credentials ADD COLUMN encrypted_passphrase TEXT"))
+    if inspector.has_table("hosts"):
+        columns = {col["name"] for col in inspector.get_columns("hosts")}
+        if "last_probed_at" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE hosts ADD COLUMN last_probed_at DATETIME"))
     if inspector.has_table("app_envs"):
         columns = {col["name"] for col in inspector.get_columns("app_envs")}
         if "registry_id" not in columns:
@@ -110,8 +115,10 @@ def run_light_migrations() -> None:
             ("publish_mode", "VARCHAR(16) DEFAULT 'auto'"),
             ("binary_artifact_path", "TEXT"),
             ("approval_required", "BOOLEAN DEFAULT 0"),
+            ("deploy_online_hosts_only", "BOOLEAN DEFAULT 0"),
             ("git_ref_filter", "TEXT"),
             ("image_tag_filter", "TEXT"),
+            ("git_registry_id", "INTEGER"),
         ):
             if col_name not in columns:
                 with engine.begin() as conn:
@@ -179,6 +186,11 @@ def run_light_migrations() -> None:
             ("build_number", "INTEGER"),
             ("publish_target", "VARCHAR(16)"),
             ("artifact_type", "VARCHAR(16)"),
+            ("git_commit_sha", "VARCHAR(64)"),
+            ("resolved_image_ref", "VARCHAR(512)"),
+            ("artifact_path", "VARCHAR(512)"),
+            ("rollback_source_run_id", "INTEGER"),
+            ("online_hosts_only", "BOOLEAN DEFAULT 0"),
         ):
             if col_name not in columns:
                 with engine.begin() as conn:
@@ -247,6 +259,7 @@ def run_light_migrations() -> None:
             "credentials",
             "image_registries",
             "job_templates",
+            "job_schedules",
             "job_runs",
         ):
             if inspector.has_table(table):
@@ -286,6 +299,93 @@ def run_light_migrations() -> None:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE asset_grants ADD COLUMN {col_name} {col_type}"))
 
+    if not inspector.has_table("job_marketplace_categories"):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS job_marketplace_categories (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        key VARCHAR(64) NOT NULL UNIQUE,
+                        label VARCHAR(64) NOT NULL,
+                        sort_order INTEGER DEFAULT 0,
+                        is_active BOOLEAN DEFAULT 1,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+    if not inspector.has_table("job_marketplace_templates"):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS job_marketplace_templates (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        key VARCHAR(64) NOT NULL UNIQUE,
+                        name VARCHAR(128) NOT NULL,
+                        category_id INTEGER NOT NULL REFERENCES job_marketplace_categories(id),
+                        description VARCHAR(512) DEFAULT '',
+                        script TEXT NOT NULL,
+                        timeout_seconds INTEGER DEFAULT 120,
+                        tags TEXT DEFAULT '[]',
+                        sort_order INTEGER DEFAULT 0,
+                        is_active BOOLEAN DEFAULT 1,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+    if not inspector.has_table("job_schedules"):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS job_schedules (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                        name VARCHAR(128) NOT NULL,
+                        description VARCHAR(255),
+                        template_id INTEGER REFERENCES job_templates(id) ON DELETE SET NULL,
+                        script TEXT NOT NULL,
+                        host_ids TEXT DEFAULT '[]',
+                        timeout_seconds INTEGER DEFAULT 120,
+                        cron_expression VARCHAR(128) NOT NULL,
+                        timezone VARCHAR(64) DEFAULT 'Asia/Shanghai',
+                        is_enabled BOOLEAN DEFAULT 1,
+                        created_by INTEGER NOT NULL REFERENCES users(id),
+                        last_run_at DATETIME,
+                        last_run_status VARCHAR(32),
+                        last_job_run_id INTEGER REFERENCES job_runs(id) ON DELETE SET NULL,
+                        next_run_at DATETIME,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+    if inspector.has_table("job_runs"):
+        columns = {col["name"] for col in inspector.get_columns("job_runs")}
+        if "schedule_id" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE job_runs ADD COLUMN schedule_id INTEGER"))
+        if inspector.has_table("job_schedules"):
+            with engine.begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        UPDATE job_runs
+                        SET schedule_id = (
+                            SELECT id FROM job_schedules WHERE last_job_run_id = job_runs.id LIMIT 1
+                        )
+                        WHERE schedule_id IS NULL
+                          AND id IN (SELECT last_job_run_id FROM job_schedules WHERE last_job_run_id IS NOT NULL)
+                        """
+                    )
+                )
+
     if not inspector.has_table("cloud_sync_rules"):
         with engine.begin() as conn:
             conn.execute(
@@ -320,6 +420,148 @@ def run_light_migrations() -> None:
             migrate_plaintext_infra_secrets(db)
         finally:
             db.close()
+
+    from app.core.database import SessionLocal
+    from app.services.job_template_marketplace import seed_marketplace_defaults
+
+    db = SessionLocal()
+    try:
+        if seed_marketplace_defaults(db):
+            db.commit()
+    finally:
+        db.close()
+
+    _migrate_git_credentials_to_registries()
+    if inspector.has_table("app_envs"):
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE app_envs SET deploy_type = 'docker' WHERE deploy_type = 'helm'"))
+
+    if not inspector.has_table("access_requests"):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS access_requests (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        applicant_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                        reason TEXT NOT NULL,
+                        status VARCHAR(32) NOT NULL DEFAULT 'pending',
+                        target_host_ids JSON NOT NULL DEFAULT '[]',
+                        target_app_ids JSON NOT NULL DEFAULT '[]',
+                        allow_actions JSON NOT NULL DEFAULT '[]',
+                        approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                        approve_comment TEXT,
+                        grant_ids JSON NOT NULL DEFAULT '[]',
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        resolved_at DATETIME
+                    )
+                    """
+                )
+            )
+
+    _sync_permission_catalog_on_migrate()
+
+
+def _sync_permission_catalog_on_migrate() -> None:
+    """启动时同步权限目录，并为 admin 角色补齐新权限。"""
+    from app.core.database import SessionLocal
+    from app.models import Permission, Role, RolePermission
+    from app.scripts.seed import sync_permission_catalog
+
+    db = SessionLocal()
+    try:
+        sync_permission_catalog(db)
+        admin_role = db.query(Role).filter(Role.name == "admin").first()
+        if admin_role:
+            for perm in db.query(Permission).all():
+                exists = (
+                    db.query(RolePermission)
+                    .filter(RolePermission.role_id == admin_role.id, RolePermission.permission_id == perm.id)
+                    .first()
+                )
+                if not exists:
+                    db.add(RolePermission(role_id=admin_role.id, permission_id=perm.id))
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("permission catalog sync failed")
+    finally:
+        db.close()
+
+
+def _migrate_git_credentials_to_registries() -> None:
+    """将凭证管理中的 Git 账号密码迁移到仓库密钥，并更新任务绑定。"""
+    import json
+
+    from app.core.crypto import decrypt_secret, encrypt_secret
+    from app.core.database import SessionLocal
+    from app.models import Credential, CredentialType, ImageRegistry, RegistryProvider
+
+    inspector = inspect(engine)
+    if not inspector.has_table("app_envs") or not inspector.has_table("credentials"):
+        return
+
+    db = SessionLocal()
+    try:
+        cred_to_reg: dict[int, int] = {}
+        creds = db.query(Credential).filter(Credential.cred_type == CredentialType.GIT_HTTP).all()
+        for cred in creds:
+            existing = (
+                db.query(ImageRegistry)
+                .filter(
+                    ImageRegistry.project_id == cred.project_id,
+                    ImageRegistry.name == cred.name,
+                    ImageRegistry.provider == RegistryProvider.GIT,
+                )
+                .first()
+            )
+            if existing:
+                cred_to_reg[cred.id] = existing.id
+                continue
+            try:
+                password = decrypt_secret(cred.encrypted_payload)
+            except Exception:
+                logger.warning("skip git credential migration for cred id=%s", cred.id)
+                continue
+            payload = json.dumps({"auth_type": "password", "password": password})
+            reg = ImageRegistry(
+                project_id=cred.project_id,
+                name=cred.name,
+                provider=RegistryProvider.GIT,
+                registry_url="git",
+                username=cred.username,
+                encrypted_payload=encrypt_secret(payload),
+                verify_ssl=True,
+                description=cred.description or "Git HTTPS 凭证",
+            )
+            db.add(reg)
+            db.flush()
+            cred_to_reg[cred.id] = reg.id
+
+        columns = {col["name"] for col in inspector.get_columns("app_envs")}
+        if "git_credential_id" in columns and cred_to_reg:
+            rows = db.execute(
+                text("SELECT id, git_credential_id FROM app_envs WHERE git_credential_id IS NOT NULL")
+            ).fetchall()
+            for env_id, cred_id in rows:
+                reg_id = cred_to_reg.get(cred_id)
+                if reg_id:
+                    db.execute(
+                        text(
+                            "UPDATE app_envs SET git_registry_id = :reg_id "
+                            "WHERE id = :env_id AND (git_registry_id IS NULL OR git_registry_id = 0)"
+                        ),
+                        {"reg_id": reg_id, "env_id": env_id},
+                    )
+
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.exception("git credential migration failed")
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":

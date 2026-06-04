@@ -76,11 +76,18 @@ const router = createRouter({
 
         { path: 'system/settings', name: 'system-settings', component: () => import('@/views/system/SettingsView.vue') },
 
+        { path: 'system/job-marketplace', name: 'system-job-marketplace', component: () => import('@/views/system/JobMarketplaceView.vue') },
+
         { path: 'system/asset-grants', name: 'system-asset-grants', component: () => import('@/views/system/AssetGrantsView.vue') },
+
+        { path: 'tickets/access-requests', name: 'tickets-access-requests', component: () => import('@/views/tickets/AccessRequestsView.vue') },
+        { path: 'system/access-requests', redirect: '/tickets/access-requests' },
 
         { path: 'system/audit-logs', name: 'system-audit-logs', component: () => import('@/views/system/AuditLogsView.vue') },
 
         { path: 'ops/jobs', name: 'ops-jobs', component: () => import('@/views/ops/JobsView.vue') },
+
+        { path: 'ops/job-schedules', name: 'ops-job-schedules', component: () => import('@/views/ops/JobSchedulesView.vue') },
 
         { path: 'security/sessions', name: 'security-sessions', component: () => import('@/views/security/SessionRecordingsView.vue') },
 
@@ -102,6 +109,7 @@ const REDIRECT_ONLY_PATHS = new Set([
   '/projects/registries',
   '/projects/list',
   '/system/projects',
+  '/system/access-requests',
   '/ops/terminal',
 ])
 

@@ -51,6 +51,7 @@ const selectedHosts = ref<any[]>([])
 
 const importInput = ref<HTMLInputElement | null>(null)
 const importLoading = ref(false)
+const probeLoading = ref(false)
 
 const cloudRegions = ref<{ aliyun: string[]; tencent: string[] }>({ aliyun: [], tencent: [] })
 const syncDialogVisible = ref(false)
@@ -124,7 +125,45 @@ const hostStats = computed(() => ({
   total: hosts.value.length,
   bound: hosts.value.filter((h) => h.credential_id).length,
   unbound: hosts.value.filter((h) => !h.credential_id).length,
+  online: hosts.value.filter((h) => h.is_alive && h.last_probed_at).length,
+  offline: hosts.value.filter((h) => !h.is_alive && h.last_probed_at).length,
+  unknown: hosts.value.filter((h) => !h.last_probed_at).length,
 }))
+
+function hostProbeLabel(row: any) {
+  if (!row.last_probed_at) return { text: '未探测', type: 'info' as const }
+  return row.is_alive
+    ? { text: '在线', type: 'success' as const }
+    : { text: '离线', type: 'danger' as const }
+}
+
+async function probeHosts(hostIds?: number[]) {
+  probeLoading.value = true
+  try {
+    const { data } = await cmdbApi.probeHosts(hostIds?.length ? { host_ids: hostIds } : undefined)
+    ElMessage.success(`探活完成：在线 ${data.online}，离线 ${data.offline}`)
+    if (currentNode.value) await loadHosts(currentNode.value.id)
+    else await loadAllHosts()
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '探活失败')
+  } finally {
+    probeLoading.value = false
+  }
+}
+
+async function probeSingleHost(row: any) {
+  probeLoading.value = true
+  try {
+    await cmdbApi.probeHost(row.id)
+    ElMessage.success(`主机 ${row.name} 探活完成`)
+    if (currentNode.value) await loadHosts(currentNode.value.id)
+    else await loadAllHosts()
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '探活失败')
+  } finally {
+    probeLoading.value = false
+  }
+}
 
 async function loadTree() {
   const { data } = await cmdbApi.tree()
@@ -539,6 +578,7 @@ onMounted(async () => {
           <div class="card-header">
             <span>{{ hostListTitle }}</span>
             <div class="header-actions">
+              <el-button size="small" :loading="probeLoading" @click="probeHosts()">探活</el-button>
               <template v-if="canManage">
                 <el-button size="small" @click="openSyncDialog">手动同步</el-button>
                 <el-button link type="primary" size="small" @click="goSyncRulesSettings">同步规则</el-button>
@@ -551,19 +591,37 @@ onMounted(async () => {
         </template>
 
         <el-row :gutter="12" class="stats-row">
-          <el-col :span="8">
+          <el-col :span="4">
             <div class="mini-stat">
               <span class="mini-stat-label">主机总数</span>
               <span class="mini-stat-value">{{ hostStats.total }}</span>
             </div>
           </el-col>
-          <el-col :span="8">
+          <el-col :span="4">
+            <div class="mini-stat mini-stat--success">
+              <span class="mini-stat-label">在线</span>
+              <span class="mini-stat-value">{{ hostStats.online }}</span>
+            </div>
+          </el-col>
+          <el-col :span="4">
+            <div class="mini-stat mini-stat--danger">
+              <span class="mini-stat-label">离线</span>
+              <span class="mini-stat-value">{{ hostStats.offline }}</span>
+            </div>
+          </el-col>
+          <el-col :span="4">
+            <div class="mini-stat">
+              <span class="mini-stat-label">未探测</span>
+              <span class="mini-stat-value">{{ hostStats.unknown }}</span>
+            </div>
+          </el-col>
+          <el-col :span="4">
             <div class="mini-stat mini-stat--success">
               <span class="mini-stat-label">已绑凭证</span>
               <span class="mini-stat-value">{{ hostStats.bound }}</span>
             </div>
           </el-col>
-          <el-col :span="8">
+          <el-col :span="4">
             <div class="mini-stat mini-stat--warn">
               <span class="mini-stat-label">未绑凭证</span>
               <span class="mini-stat-value">{{ hostStats.unbound }}</span>
@@ -597,6 +655,11 @@ onMounted(async () => {
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="连通性" width="90">
+            <template #default="{ row }">
+              <el-tag :type="hostProbeLabel(row).type" size="small">{{ hostProbeLabel(row).text }}</el-tag>
+            </template>
+          </el-table-column>
           <el-table-column prop="credential_name" label="凭证" width="100">
             <template #default="{ row }">
               <el-tag v-if="row.credential_id" type="success" size="small">{{ row.credential_name || '已绑定' }}</el-tag>
@@ -611,8 +674,9 @@ onMounted(async () => {
               {{ SOURCE_LABELS[row.meta?.source || 'manual'] || row.meta?.source || '手动' }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="320" fixed="right">
+          <el-table-column label="操作" width="360" fixed="right">
             <template #default="{ row }">
+              <el-button link type="primary" :loading="probeLoading" @click="probeSingleHost(row)">探活</el-button>
               <el-button
                 v-if="canAccessHost"
                 link
@@ -808,6 +872,7 @@ onMounted(async () => {
   padding: 12px 16px;
 }
 .mini-stat--success { background: #ecfdf5; border-color: #a7f3d0; }
+.mini-stat--danger { background: #fef2f2; border-color: #fecaca; }
 .mini-stat--warn { background: #fffbeb; border-color: #fde68a; }
 .mini-stat-label { display: block; font-size: 12px; color: var(--op-text-secondary); }
 .mini-stat-value { display: block; font-size: 22px; font-weight: 700; margin-top: 4px; color: var(--op-text); }

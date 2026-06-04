@@ -8,8 +8,11 @@ from app.middleware.permissions import require_permission
 from app.models import Host, Role, User
 from app.schemas import HostOut
 from app.services.auth_engine import auth_engine
+from app.services.system_settings_service import get_cached
 from app.services.terminal_guard import list_dangerous_patterns
 from app.services.terminal_session import SpugSSHSession, get_connectable_hosts
+from app.services.terminal_session_registry import release as release_terminal_session
+from app.services.terminal_session_registry import try_acquire as acquire_terminal_session
 
 router = APIRouter(prefix="/terminal", tags=["WebTerminal"])
 # Spug 兼容路由: /api/v1/ws/ssh/{id}/
@@ -72,8 +75,33 @@ async def _handle_ssh_websocket(websocket: WebSocket, host_id: int):
             return
 
         client_host = websocket.client.host if websocket.client else None
-        session = SpugSSHSession(websocket, db, host, user.id, client_host)
-        await session.run()
+        idle_minutes = int(get_cached("terminal_idle_timeout_minutes", db) or 0)
+        idle_seconds = idle_minutes * 60 if idle_minutes > 0 else 0
+        max_sessions = int(get_cached("terminal_max_sessions_per_user", db) or 0)
+        session_token = acquire_terminal_session(
+            user.id,
+            max_sessions,
+            idle_seconds=idle_seconds,
+        )
+        if session_token is None:
+            await websocket.send_text(
+                f"\r\n\x1b[31m已达单用户并发会话上限（{max_sessions}），请先关闭其他终端窗口。\x1b[0m\r\n"
+            )
+            await websocket.close()
+            return
+        try:
+            session = SpugSSHSession(
+                websocket,
+                db,
+                host,
+                user.id,
+                client_host,
+                session_token=session_token,
+                idle_seconds=idle_seconds,
+            )
+            await session.run()
+        finally:
+            release_terminal_session(user.id, session_token)
     except WebSocketDisconnect:
         pass
     except Exception as exc:

@@ -22,7 +22,7 @@ const apps = ref<any[]>([])
 const allHosts = ref<any[]>([])
 const cmdbTree = ref<any[]>([])
 const registries = ref<ImageRegistry[]>([])
-const gitCredentials = ref<Array<{ id: number; name: string }>>([])
+const gitRegistries = ref<Array<{ id: number; name: string }>>([])
 const loading = ref(false)
 const saving = ref(false)
 const deleting = ref(false)
@@ -37,7 +37,7 @@ const envForm = ref({
   env_name: 'dev',
   image_repo: '',
   git_repo_url: '',
-  git_credential_id: null as number | null,
+  git_registry_id: null as number | null,
   git_ref_mode: 'both' as 'tag' | 'branch' | 'both',
   git_ref_filter: '',
   image_tag_filter: '',
@@ -53,7 +53,6 @@ const envForm = ref({
 })
 
 const isGitDeploy = computed(() => envForm.value.deploy_type === 'git')
-const isDockerDeploy = computed(() => envForm.value.deploy_type !== 'git')
 const isLocalPublish = computed(() => isGitDeploy.value && envForm.value.publish_target === 'local')
 const isRemotePublish = computed(() => !isGitDeploy.value || envForm.value.publish_target === 'remote')
 
@@ -97,6 +96,16 @@ const editingEnv = computed(() => {
 
 const showForm = computed(() => !!selectedAppId.value && (isNewEnv.value || !!selectedEnvId.value))
 
+function deployTypeLabel(type?: string) {
+  if (type === 'git') return 'Git'
+  return 'Docker'
+}
+
+function deployTypeTag(type?: string) {
+  if (type === 'git') return 'success'
+  return 'info'
+}
+
 function defaultEnvForm() {
   return {
     deploy_type: 'docker' as 'docker' | 'git',
@@ -104,7 +113,7 @@ function defaultEnvForm() {
     env_name: defaultEnvCode(),
     image_repo: '',
     git_repo_url: '',
-    git_credential_id: null as number | null,
+    git_registry_id: null as number | null,
     git_ref_mode: 'both' as 'tag' | 'branch' | 'both',
     git_ref_filter: '',
     image_tag_filter: '',
@@ -128,13 +137,14 @@ function loadEnvToForm(env: any) {
     env_name: env.env_name,
     image_repo: env.image_repo || '',
     git_repo_url: env.git_repo_url || '',
-    git_credential_id: env.git_credential_id ?? null,
+    git_registry_id: env.git_registry_id ?? null,
     git_ref_mode: env.git_ref_mode || 'both',
     git_ref_filter: env.git_ref_filter || '',
     image_tag_filter: env.image_tag_filter || '',
     build_container_image: env.build_container_image || '',
     build_script: env.build_script || '',
     publish_target: env.publish_target === 'local' ? 'local' : 'remote',
+    approval_required: !!env.approval_required,
     port_mappings: env.port_mappings || (env.container_port ? `${env.container_port}:${env.container_port}` : ''),
     network_mode: env.network_mode || 'bridge',
     container_args: env.container_args || '',
@@ -143,18 +153,18 @@ function loadEnvToForm(env: any) {
   }
 }
 
-async function loadGitCredentials() {
+async function loadGitRegistries() {
   try {
-    const { data } = await cmdbApi.credentials()
-    gitCredentials.value = data.filter((c: any) => c.cred_type === 'git_http')
+    const { data } = await registryApi.list()
+    gitRegistries.value = data.filter((r) => r.provider === 'git').map((r) => ({ id: r.id, name: r.name }))
   } catch {
-    gitCredentials.value = []
+    gitRegistries.value = []
   }
 }
 
 async function loadRegistries() {
   const { data } = await registryApi.list()
-  registries.value = data.filter((r) => r.is_active)
+  registries.value = data.filter((r) => r.is_active && r.provider !== 'git')
 }
 
 async function loadCmdbTree() {
@@ -172,15 +182,20 @@ async function loadApps() {
   }
   loading.value = true
   try {
-    const [appsRes, hostsRes] = await Promise.all([
-      projectApi.appsWithEnvs(projectStore.currentProjectId),
-      cmdbApi.allHosts(),
-    ])
-    apps.value = appsRes.data
-    allHosts.value = hostsRes.data
+    const { data } = await projectApi.appsWithEnvs(projectStore.currentProjectId)
+    apps.value = data
     syncSelectionAfterLoad()
+  } catch (e: any) {
+    apps.value = []
+    ElMessage.error(e.response?.data?.detail || '加载任务配置失败')
   } finally {
     loading.value = false
+  }
+  try {
+    const { data } = await cmdbApi.allHosts()
+    allHosts.value = data
+  } catch {
+    allHosts.value = []
   }
 }
 
@@ -307,6 +322,16 @@ async function saveEnv() {
       return
     }
   }
+  if (isGitDeploy.value) {
+    if (!envForm.value.git_repo_url.trim()) {
+      ElMessage.warning('请填写 Git 仓库地址')
+      return
+    }
+    if (!envForm.value.build_script.trim()) {
+      ElMessage.warning('请填写脚本')
+      return
+    }
+  }
   const payload = {
     ...envForm.value,
     host_ids: isLocalPublish.value ? [] : envForm.value.host_ids,
@@ -385,7 +410,7 @@ async function removeEnv(env: any) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadRegistries(), loadCmdbTree(), loadGitCredentials(), envDefinitions.load()])
+  await Promise.all([loadRegistries(), loadCmdbTree(), loadGitRegistries(), envDefinitions.load()])
   await projectStore.fetchProjects()
   await loadApps()
 })
@@ -402,7 +427,7 @@ watch(
 
 watch(() => projectStore.currentProjectId, () => {
   loadApps()
-  loadGitCredentials()
+  loadGitRegistries()
 })
 </script>
 
@@ -452,8 +477,8 @@ watch(() => projectStore.currentProjectId, () => {
       <el-table v-else :data="envsInApp" stripe>
         <el-table-column label="方式" width="90">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.deploy_type === 'git' ? 'success' : 'info'">
-              {{ row.deploy_type === 'git' ? 'Git' : 'Docker' }}
+            <el-tag size="small" :type="deployTypeTag(row.deploy_type)">
+              {{ deployTypeLabel(row.deploy_type) }}
             </el-tag>
           </template>
         </el-table-column>
@@ -464,7 +489,10 @@ watch(() => projectStore.currentProjectId, () => {
           </template>
         </el-table-column>
         <el-table-column prop="registry_name" label="镜像仓库" width="120">
-          <template #default="{ row }">{{ row.deploy_type === 'git' ? row.git_repo_url || '-' : row.registry_name || '-' }}</template>
+          <template #default="{ row }">
+            <span v-if="row.deploy_type === 'git'">{{ row.git_repo_url || '-' }}</span>
+            <span v-else>{{ row.registry_name || '-' }}</span>
+          </template>
         </el-table-column>
         <el-table-column label="镜像" min-width="140">
           <template #default="{ row }">
@@ -543,14 +571,15 @@ watch(() => projectStore.currentProjectId, () => {
           </el-form-item>
           <el-form-item label="Git 凭证">
             <el-select
-              v-model="envForm.git_credential_id"
+              v-model="envForm.git_registry_id"
               clearable
-              placeholder="可选"
+              placeholder="私有 HTTPS 仓库可选"
               style="width: 100%"
               :disabled="!canManageApp"
             >
-              <el-option v-for="c in gitCredentials" :key="c.id" :label="c.name" :value="c.id" />
+              <el-option v-for="c in gitRegistries" :key="c.id" :label="c.name" :value="c.id" />
             </el-select>
+            <p class="field-hint">在「密钥中心 → 仓库密钥」中添加 Git 类型凭证。</p>
           </el-form-item>
           <el-form-item label="镜像仓库">
             <el-select

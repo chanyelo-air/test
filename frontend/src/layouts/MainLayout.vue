@@ -40,20 +40,26 @@ const PAGE_TITLES: Record<string, string> = {
   '/projects/list': '应用列表',
   '/projects/pipeline': '发布流水线',
   '/ops/jobs': '批量作业',
+  '/ops/job-schedules': '定时作业',
   '/security/sessions': '会话审计录像',
   '/security/dangerous-rules': '危险命令规则',
+  '/tickets/access-requests': '权限工单',
   '/system/users': '用户管理',
   '/system/roles': '角色权限',
   '/system/settings': '全局配置',
+  '/system/job-marketplace': '模板市场',
   '/system/asset-grants': '资产授权',
   '/system/audit-logs': '审计日志',
 }
 
 const pageTitle = computed(() => PAGE_TITLES[route.path] || branding.name)
 
-/** 系统管理、安全策略为全局配置，不按项目隔离 */
+/** 系统管理、安全审计、工单为全局视图，不按项目隔离 */
 const showProjectDirBar = computed(
-  () => !route.path.startsWith('/system') && !route.path.startsWith('/security'),
+  () =>
+    !route.path.startsWith('/system') &&
+    !route.path.startsWith('/security') &&
+    !route.path.startsWith('/tickets'),
 )
 
 const viewKey = computed(() =>

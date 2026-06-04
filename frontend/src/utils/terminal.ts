@@ -106,6 +106,10 @@ export class TerminalSession {
     }
   }
 
+  focus() {
+    this.term.focus()
+  }
+
   dispose() {
     if (this.resizeHandler) {
       window.removeEventListener('resize', this.resizeHandler)

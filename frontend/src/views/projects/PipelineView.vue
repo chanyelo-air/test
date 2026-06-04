@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, Promotion } from '@element-plus/icons-vue'
-import { pipelineApi, pipelineWsUrl, projectApi, type AppWithEnvs, type PipelineRun } from '@/api'
+import { pipelineApi, pipelineWsUrl, projectApi, type AppWithEnvs, type PipelineArtifactVersion, type PipelineRun } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useEnvDefinitionsStore } from '@/stores/envDefinitions'
 import { calcRunDurationSec, formatDurationSeconds, formatLocalDateTime } from '@/utils/datetime'
@@ -27,6 +27,11 @@ const gitRefs = ref<Array<{ name: string; ref_type: 'tag' | 'branch' }>>([])
 const tagsLoading = ref(false)
 const tagsLoaded = ref(false)
 const rollbacking = ref(false)
+const rollbackDialogVisible = ref(false)
+const rollbackVersionsLoading = ref(false)
+const rollbackVersions = ref<PipelineArtifactVersion[]>([])
+const rollbackContextRun = ref<PipelineRun | null>(null)
+const selectedRollbackVersion = ref<PipelineArtifactVersion | null>(null)
 const canceling = ref(false)
 const approving = ref(false)
 const selectedEnvName = ref<string | null>(null)
@@ -36,6 +41,7 @@ const durationAnchors = ref(new Map<number, { baseSec: number; atMs: number }>()
 let durationTimer: ReturnType<typeof setInterval> | null = null
 
 const canApprove = computed(() => auth.hasPermission('pipeline:approve'))
+const canDeploy = computed(() => auth.hasPermission('pipeline:deploy'))
 
 const deployForm = ref({
   app_env_id: 0,
@@ -339,8 +345,101 @@ function stepStatus(stepKey: string, run: PipelineRun | null) {
 }
 
 function canRollback(run: PipelineRun) {
-  if (run.deploy_type === 'git') return false
-  return run.status === 'success' || run.status === 'failed'
+  if (!canDeploy.value) return false
+  return ['success', 'failed', 'rolled_back'].includes(run.status)
+}
+
+function versionLabel(v: PipelineArtifactVersion) {
+  if (v.deploy_type === 'git') {
+    const refType = v.git_ref_type === 'tag' ? 'Tag' : '分支'
+    return `${refType} ${v.image_tag}`
+  }
+  return v.resolved_image_ref || v.image_tag
+}
+
+async function openRollbackDialog(run: PipelineRun) {
+  if (!projectStore.currentProjectId) return
+  rollbackContextRun.value = run
+  selectedRollbackVersion.value = null
+  rollbackDialogVisible.value = true
+  rollbackVersionsLoading.value = true
+  try {
+    const { data } = await pipelineApi.artifactVersions(projectStore.currentProjectId, run.app_env_id)
+    rollbackVersions.value = data
+    if (!data.length) {
+      ElMessage.warning('暂无成功发布的历史版本')
+    }
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '加载历史版本失败')
+    rollbackVersions.value = []
+  } finally {
+    rollbackVersionsLoading.value = false
+  }
+}
+
+async function confirmRollbackToVersion() {
+  if (!projectStore.currentProjectId || !rollbackContextRun.value || !selectedRollbackVersion.value) {
+    ElMessage.warning('请选择要回滚的历史版本')
+    return
+  }
+  const version = selectedRollbackVersion.value
+  try {
+    await ElMessageBox.confirm(
+      `将重新发布到历史版本 Build #${version.build_number ?? version.run_id}（${versionLabel(version)}）。确认回滚？`,
+      '回滚到历史版本',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  rollbacking.value = true
+  try {
+    const { data } = await pipelineApi.rollbackToVersion(
+      projectStore.currentProjectId,
+      rollbackContextRun.value.app_env_id,
+      version.run_id,
+    )
+    rollbackDialogVisible.value = false
+    activeRun.value = data
+    liveLogs.value = data.logs || ''
+    logDrawerVisible.value = true
+    connectWs(data)
+    ElMessage.success('回滚任务已提交')
+    void load()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '回滚失败')
+  } finally {
+    rollbacking.value = false
+  }
+}
+
+async function backupContainerRollback(run: PipelineRun) {
+  if (!projectStore.currentProjectId) return
+  if (run.deploy_type === 'git') return
+  try {
+    await ElMessageBox.confirm(
+      '将停止当前容器并恢复发布前备份的容器（*_backup）。此方式仅能恢复最近一次发布前的容器，确认继续？',
+      '快速容器回滚',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  rollbacking.value = true
+  try {
+    const { data } = await pipelineApi.rollback(projectStore.currentProjectId, run.id)
+    rollbackDialogVisible.value = false
+    activeRun.value = data
+    liveLogs.value = data.logs || ''
+    logDrawerVisible.value = true
+    connectWs(data)
+    ElMessage.success('容器回滚任务已提交')
+    void load()
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '回滚失败')
+  } finally {
+    rollbacking.value = false
+  }
 }
 
 function canCancel(run: PipelineRun) {
@@ -474,7 +573,11 @@ function openDeploy() {
   const envId = selectedEnvId.value || envOptions.value[0]?.value || 0
   const env = envOptions.value.find((e) => e.value === envId)
   const defaultRefType = env?.git_ref_mode === 'branch' ? 'branch' : 'tag'
-  deployForm.value = { app_env_id: envId, image_tag: '', git_ref_type: defaultRefType }
+  deployForm.value = {
+    app_env_id: envId,
+    image_tag: '',
+    git_ref_type: defaultRefType,
+  }
   imageTags.value = []
   gitRefs.value = []
   tagsLoaded.value = false
@@ -820,30 +923,7 @@ async function cancelRun(run: PipelineRun) {
 }
 
 async function rollbackRun(run: PipelineRun) {
-  if (!projectStore.currentProjectId) return
-  try {
-    await ElMessageBox.confirm(
-      '将停止当前容器并恢复发布前备份的容器（*_backup）。确认回滚？',
-      '回滚确认',
-      { type: 'warning' },
-    )
-  } catch {
-    return
-  }
-  rollbacking.value = true
-  try {
-    const { data } = await pipelineApi.rollback(projectStore.currentProjectId, run.id)
-    activeRun.value = data
-    liveLogs.value = data.logs || ''
-    logDrawerVisible.value = true
-    connectWs(data)
-    ElMessage.success('回滚任务已提交')
-    void load()
-  } catch (e: any) {
-    ElMessage.error(e.response?.data?.detail || '回滚失败')
-  } finally {
-    rollbacking.value = false
-  }
+  await openRollbackDialog(run)
 }
 
 async function viewRun(run: PipelineRun) {
@@ -1191,6 +1271,75 @@ onUnmounted(() => {
     </template>
   </el-dialog>
 
+  <el-dialog v-model="rollbackDialogVisible" title="回滚到历史版本" width="720px" destroy-on-close>
+    <el-alert
+      type="info"
+      :closable="false"
+      title="选择一次成功发布的历史版本，系统将按该版本的镜像 Tag / Git 引用重新部署。"
+      style="margin-bottom: 12px"
+    />
+    <el-table
+      v-loading="rollbackVersionsLoading"
+      :data="rollbackVersions"
+      stripe
+      highlight-current-row
+      empty-text="暂无历史版本（仅成功发布会留存制品信息）"
+      @current-change="(row: PipelineArtifactVersion | undefined) => { selectedRollbackVersion = row || null }"
+    >
+      <el-table-column label="Build" width="72">
+        <template #default="{ row }">#{{ row.build_number ?? row.run_id }}</template>
+      </el-table-column>
+      <el-table-column label="版本" min-width="200">
+        <template #default="{ row }">
+          <span class="mono">{{ versionLabel(row) }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="类型" width="88">
+        <template #default="{ row }">
+          <el-tag size="small" type="info">{{ row.artifact_type || row.deploy_type }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="Commit" width="100" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span v-if="row.git_commit_sha" class="mono">{{ row.git_commit_sha.slice(0, 8) }}</span>
+          <span v-else>-</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="发布时间" width="160">
+        <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+      </el-table-column>
+      <el-table-column label="操作人" width="100" prop="triggered_by_username" />
+      <el-table-column label="" width="72">
+        <template #default="{ row }">
+          <el-tag v-if="row.is_latest_success" size="small" type="success">当前</el-tag>
+        </template>
+      </el-table-column>
+    </el-table>
+    <template #footer>
+      <div class="jenkins-dialog-footer">
+        <el-button
+          v-if="rollbackContextRun && rollbackContextRun.deploy_type !== 'git'"
+          link
+          type="warning"
+          :loading="rollbacking"
+          @click="backupContainerRollback(rollbackContextRun!)"
+        >
+          快速恢复 *_backup 容器
+        </el-button>
+        <div style="flex: 1" />
+        <el-button @click="rollbackDialogVisible = false">取消</el-button>
+        <el-button
+          type="warning"
+          :loading="rollbacking"
+          :disabled="!selectedRollbackVersion"
+          @click="confirmRollbackToVersion"
+        >
+          回滚到所选版本
+        </el-button>
+      </div>
+    </template>
+  </el-dialog>
+
   <el-drawer v-model="logDrawerVisible" size="52%" class="pipeline-drawer">
     <template #header>
       <div class="drawer-header" v-if="activeRun">
@@ -1209,7 +1358,12 @@ onUnmounted(() => {
                 {{ activeRun.git_ref_type || 'git' }}:{{ activeRun.image_tag }}
                 <span class="build-id"> · #{{ displayBuildNumber(activeRun) }}</span>
               </template>
-              <template v-else>{{ activeRun.image_repo }}:{{ activeRun.image_tag }}</template>
+              <template v-else>{{ activeRun.resolved_image_ref || `${activeRun.image_repo}:${activeRun.image_tag}` }}</template>
+            </div>
+            <div v-if="activeRun.git_commit_sha || activeRun.artifact_type || activeRun.rollback_source_run_id" class="run-artifact mono">
+              <span v-if="activeRun.git_commit_sha">commit {{ activeRun.git_commit_sha.slice(0, 8) }}</span>
+              <span v-if="activeRun.artifact_type"> · 制品 {{ activeRun.artifact_type }}</span>
+              <span v-if="activeRun.rollback_source_run_id"> · 回滚自 #{{ activeRun.rollback_source_run_id }}</span>
             </div>
           </div>
           <el-tag :type="statusTag(activeRun.status)" effect="light" round>
@@ -1269,7 +1423,7 @@ onUnmounted(() => {
         </div>
         <div v-else-if="canRollback(activeRun)" class="run-summary-actions">
           <el-button type="warning" plain :loading="rollbacking" @click="rollbackRun(activeRun)">
-            回滚到上一版
+            回滚
           </el-button>
         </div>
       </div>
@@ -1491,6 +1645,11 @@ onUnmounted(() => {
   margin-top: 6px;
   font-size: 13px;
   color: var(--el-text-color-secondary);
+}
+.run-artifact {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-placeholder);
 }
 .run-summary-meta {
   display: grid;

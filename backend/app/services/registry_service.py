@@ -188,6 +188,8 @@ class RegistryService:
         raise RegistryServiceError(f"不支持的仓库类型: {registry.provider}")
 
     def test_connection(self, registry: ImageRegistry) -> None:
+        if registry.provider == RegistryProvider.GIT:
+            return
         if registry.provider in {RegistryProvider.ALIYUN, RegistryProvider.TENCENT}:
             self._verify_registry_v2_login(registry)
             return
@@ -196,7 +198,7 @@ class RegistryService:
     def search_all(self, registries: list[ImageRegistry], keyword: str, limit: int = 30) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for reg in registries:
-            if not reg.is_active:
+            if not reg.is_active or reg.provider == RegistryProvider.GIT:
                 continue
             try:
                 items = self.search_repositories(reg, keyword, limit=limit)

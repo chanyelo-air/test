@@ -15,15 +15,38 @@ def _user_project_ids(db: Session, user: User) -> list[int] | None:
     return [m.project_id for m in db.query(ProjectMember).filter_by(user_id=user.id).all()]
 
 
-def _accessible_host_count(db: Session, user: User) -> int:
+def _accessible_hosts(db: Session, user: User, current_project_id: int | None = None) -> list[Host]:
+    if current_project_id is not None:
+        hosts = db.query(Host).filter(Host.project_id == current_project_id).all()
+        return auth_engine.filter_hosts_for_user(db, user, hosts, current_project_id)
     if user.is_superuser:
-        return db.query(Host).count()
+        return db.query(Host).all()
     host_ids: set[int] = set()
     for host in get_connectable_hosts(db, user):
         host_ids.add(host.id)
     for host in get_executable_hosts(db, user):
         host_ids.add(host.id)
-    return len(host_ids)
+    if not host_ids:
+        return []
+    return db.query(Host).filter(Host.id.in_(host_ids)).all()
+
+
+def _host_health_stats(hosts: list[Host]) -> dict:
+    online = sum(1 for h in hosts if h.is_alive and h.last_probed_at is not None)
+    offline = sum(1 for h in hosts if not h.is_alive and h.last_probed_at is not None)
+    unknown = sum(1 for h in hosts if h.last_probed_at is None)
+    probed = online + offline
+    rate = round(online / probed, 4) if probed else None
+    return {
+        "host_online_count": online,
+        "host_offline_count": offline,
+        "host_unknown_count": unknown,
+        "host_online_rate": rate,
+    }
+
+
+def _accessible_host_count(db: Session, user: User, current_project_id: int | None = None) -> int:
+    return len(_accessible_hosts(db, user, current_project_id))
 
 
 def get_dashboard_stats(db: Session, user: User, current_project_id: int | None = None) -> dict:
@@ -43,10 +66,18 @@ def get_dashboard_stats(db: Session, user: User, current_project_id: int | None 
         )
 
     if current_project_id is not None:
-        hosts = db.query(Host).filter(Host.project_id == current_project_id).all()
-        host_count = len(auth_engine.filter_hosts_for_user(db, user, hosts, current_project_id))
+        accessible_hosts = _accessible_hosts(db, user, current_project_id)
+        host_count = len(accessible_hosts)
     else:
-        host_count = _accessible_host_count(db, user) if user.is_superuser or "cmdb:view" in perms or "*" in perms else 0
+        accessible_hosts = _accessible_hosts(db, user, None) if user.is_superuser or "cmdb:view" in perms or "*" in perms else []
+        host_count = len(accessible_hosts)
+
+    health_stats = _host_health_stats(accessible_hosts) if accessible_hosts else {
+        "host_online_count": 0,
+        "host_offline_count": 0,
+        "host_unknown_count": 0,
+        "host_online_rate": None,
+    }
 
     if project_ids is None:
         app_count = db.query(App).count()
@@ -121,6 +152,7 @@ def get_dashboard_stats(db: Session, user: User, current_project_id: int | None 
     return {
         "project_count": project_count,
         "host_count": host_count,
+        **health_stats,
         "app_count": app_count,
         "credential_count": credential_count,
         "pipeline_running": pipeline_running,

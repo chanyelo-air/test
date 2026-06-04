@@ -563,7 +563,12 @@ def git_sync_local(
     return 0, "".join(logs), ""
 
 
-def _looks_like_powershell(script: str) -> bool:
+def git_head_sha(workdir: Path) -> str | None:
+    code, out, err = _run_git(["-C", str(workdir), "rev-parse", "HEAD"])
+    if code != 0:
+        return None
+    sha = (out or err).strip().splitlines()[-1] if (out or err).strip() else ""
+    return sha[:64] if sha else None
     if re.search(r"\$env:", script):
         return True
     if re.search(r"\bRemove-Item\b", script):

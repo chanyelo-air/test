@@ -53,14 +53,20 @@ DEFAULTS: dict[str, Any] = {
     "audit_log_retention_days": 90,
     "session_recording_retention_days": 90,
     "terminal_watermark_enabled": False,
+    "terminal_idle_timeout_minutes": 0,
+    "terminal_max_sessions_per_user": 0,
     "pipeline_approval_webhook_url": "",
     "pipeline_approval_webhook_type": "auto",
     "pipeline_approval_code_length": 8,
     "pipeline_approval_code_ttl_seconds": 1800,
     "pipeline_approval_webhook_timeout_seconds": 10,
+    "pipeline_result_webhook_enabled": True,
     "platform_env_definitions": "",
     "cloud_sync_auto_enabled": True,
     "cloud_sync_auto_interval_minutes": 60,
+    "host_probe_enabled": True,
+    "host_probe_interval_minutes": 5,
+    "host_probe_timeout_seconds": 5,
 }
 
 BRANDING_LOGO_API_PATH = "/api/v1/system/branding/logo"
@@ -137,6 +143,12 @@ SETTING_GROUPS: list[dict[str, Any]] = [
              "hint": "超过保留天数的 WebSSH 会话录像自动删除；保存配置或后端启动时立即清理"},
             {"key": "terminal_watermark_enabled", "label": "Web 终端水印", "type": "bool",
              "hint": "开启后 WebSSH 终端区域显示用户名与平台名称水印，用于防截屏泄露"},
+            {"key": "terminal_idle_timeout_minutes", "label": "终端空闲超时（分钟）", "type": "int",
+             "placeholder": "0 表示不限制",
+             "hint": "用户无键盘输入超过该时长自动断开 SSH；0 表示关闭。仅统计用户输入，服务端输出不计入"},
+            {"key": "terminal_max_sessions_per_user", "label": "单用户并发会话上限", "type": "int",
+             "placeholder": "0 表示不限制",
+             "hint": "同一账号同时打开的 WebSSH 连接数上限；0 表示不限制。多标签/多窗口各计 1 个会话"},
         ],
     },
     {
@@ -148,6 +160,14 @@ SETTING_GROUPS: list[dict[str, Any]] = [
             {"key": "cloud_sync_auto_interval_minutes", "label": "自动同步间隔（分钟）", "type": "int",
              "placeholder": "60",
              "hint": "最小 5 分钟，最大 1440 分钟；同步规则在下方表格中管理"},
+            {"key": "host_probe_enabled", "label": "启用主机探活", "type": "bool",
+             "hint": "定期对 CMDB 主机执行 SSH 连通性探测（未绑凭证时自动降级 TCP），更新在线状态"},
+            {"key": "host_probe_interval_minutes", "label": "探活间隔（分钟）", "type": "int",
+             "placeholder": "5",
+             "hint": "最小 1 分钟，最大 1440 分钟"},
+            {"key": "host_probe_timeout_seconds", "label": "探活超时（秒）", "type": "int",
+             "placeholder": "5",
+             "hint": "单次探测超时，1–30 秒"},
         ],
     },
     {
@@ -168,12 +188,15 @@ SETTING_GROUPS: list[dict[str, Any]] = [
     },
     {
         "key": "webhook",
-        "title": "发布审批 Webhook",
+        "title": "发布 Webhook",
         "fields": [
             {"key": "pipeline_approval_webhook_url", "label": "Webhook URL",
-             "placeholder": "https://qyapi.weixin.qq.com/...（仅 HTTPS，禁止内网地址）"},
+             "placeholder": "https://qyapi.weixin.qq.com/...（仅 HTTPS，禁止内网地址）",
+             "hint": "用于发布审批验证码与发布结果（成功/失败/回滚/驳回）通知，企业微信或钉钉机器人地址"},
             {"key": "pipeline_approval_webhook_type", "label": "Webhook 类型",
              "type": "select", "options": ["auto", "wecom", "dingtalk", "generic"]},
+            {"key": "pipeline_result_webhook_enabled", "label": "启用发布结果通知", "type": "bool",
+             "hint": "发布成功、失败、回滚完成或审批驳回时推送 Webhook；审批验证码通知不受此项影响"},
             {"key": "pipeline_approval_code_length", "label": "验证码长度（8–12）", "type": "int"},
             {"key": "pipeline_approval_code_ttl_seconds", "label": "验证码有效期（秒）", "type": "int"},
             {"key": "pipeline_approval_webhook_timeout_seconds", "label": "Webhook 超时（秒）", "type": "int"},
@@ -246,6 +269,14 @@ def _coerce_value(key: str, raw: Any, field_type: str = "str") -> Any:
         val = int(raw)
         if key == "cloud_sync_auto_interval_minutes":
             return max(5, min(val, 1440))
+        if key == "host_probe_interval_minutes":
+            return max(1, min(val, 1440))
+        if key == "host_probe_timeout_seconds":
+            return max(1, min(val, 30))
+        if key == "terminal_idle_timeout_minutes":
+            return max(0, min(val, 1440))
+        if key == "terminal_max_sessions_per_user":
+            return max(0, min(val, 100))
         if key == "pipeline_approval_code_length":
             return max(8, min(val, 12))
         if key == "celery_worker_concurrency":

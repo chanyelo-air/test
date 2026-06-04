@@ -11,8 +11,8 @@ from urllib.parse import quote, urlparse, urlunparse
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.core.crypto import decrypt_secret
-from app.models import Credential, CredentialType
+from app.models import ImageRegistry, RegistryProvider
+from app.services.registry_service import _parse_auth
 from app.services.ref_sort import sort_names_newest_first
 
 _REF_SUFFIX = re.compile(r"\^\{\}$")
@@ -66,24 +66,23 @@ def mask_repo_url(repo_url: str) -> str:
     return urlunparse((parsed.scheme, host, parsed.path, parsed.params, parsed.query, parsed.fragment))
 
 
-def resolve_git_auth(db: Session, credential_id: int | None) -> GitAuth | None:
-    if not credential_id:
+def resolve_git_auth(db: Session, registry_id: int | None) -> GitAuth | None:
+    if not registry_id:
         return None
-    cred = db.query(Credential).filter(Credential.id == credential_id).first()
-    if not cred:
+    reg = db.query(ImageRegistry).filter(ImageRegistry.id == registry_id).first()
+    if not reg or reg.provider != RegistryProvider.GIT:
         return None
-    if cred.cred_type != CredentialType.GIT_HTTP:
-        return None
-    password = decrypt_secret(cred.encrypted_payload)
-    username = (cred.username or "").strip()
+    auth = _parse_auth(reg)
+    username = (reg.username or "").strip()
+    password = auth.get("password", "").strip()
     if not username or not password:
         return None
     return GitAuth(username=username, password=password)
 
 
-def resolve_authenticated_repo_url(db: Session, repo_url: str, credential_id: int | None) -> str:
+def resolve_authenticated_repo_url(db: Session, repo_url: str, registry_id: int | None) -> str:
     repo = _validate_repo_url(repo_url)
-    auth = resolve_git_auth(db, credential_id)
+    auth = resolve_git_auth(db, registry_id)
     if not auth:
         return repo
     return build_authenticated_repo_url(repo, auth.username, auth.password)

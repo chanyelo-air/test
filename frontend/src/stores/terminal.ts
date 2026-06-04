@@ -43,16 +43,27 @@ export const useTerminalStore = defineStore('terminal', {
   },
   actions: {
     openHost(host: TerminalHost) {
-      const sameHostCount = this.tabs.filter((t) => t.host.id === host.id).length
-      const label = sameHostCount > 0 ? `${host.name} (${sameHostCount + 1})` : host.name
+      const existing = this.tabs.find((t) => t.host.id === host.id)
+      if (existing) {
+        this.activeTabId = existing.tabId
+        return existing.tabId
+      }
       const tab: TerminalTab = {
         tabId: createTabId(),
         host: { ...host },
-        label,
+        label: host.name,
       }
       this.tabs.push(tab)
       this.activeTabId = tab.tabId
       return tab.tabId
+    },
+    focusHost(hostId: number) {
+      const tab = this.tabs.find((t) => t.host.id === hostId)
+      if (tab) {
+        this.activeTabId = tab.tabId
+        return tab.tabId
+      }
+      return null
     },
     setActive(tabId: string) {
       if (this.tabs.some((t) => t.tabId === tabId)) {

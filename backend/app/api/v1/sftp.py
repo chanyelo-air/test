@@ -9,9 +9,28 @@ from sqlalchemy.orm import Session
 from app.core.database import SessionLocal, get_db
 from app.middleware.permissions import require_permission
 from app.models import AuditLog, Host, User
-from app.schemas import MessageOut, SftpListOut, SftpMkdir, SftpReadOut, SftpRename, SftpWrite
+from app.schemas import (
+    MessageOut,
+    SftpListOut,
+    SftpMkdir,
+    SftpReadOut,
+    SftpRename,
+    SftpUploadChunkOut,
+    SftpUploadInit,
+    SftpUploadInitOut,
+    SftpUploadStatusOut,
+    SftpWrite,
+)
 from app.services.auth_engine import auth_engine
 from app.services.sftp_service import join_remote_path, normalize_remote_path, sftp_service
+from app.services.sftp_upload_service import (
+    SftpUploadError,
+    abort_upload,
+    complete_upload,
+    get_upload_status,
+    init_upload,
+    save_chunk,
+)
 
 router = APIRouter(prefix="/sftp", tags=["SFTP"])
 
@@ -198,3 +217,96 @@ async def upload_file(
     finally:
         if tmp_path and os.path.exists(tmp_path):
             os.unlink(tmp_path)
+
+
+@router.post("/{host_id}/upload/init", response_model=SftpUploadInitOut)
+def create_upload_session(
+    host_id: int,
+    body: SftpUploadInit,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("terminal:connect")),
+):
+    _get_authorized_host(db, user, host_id)
+    try:
+        return init_upload(
+            user.id,
+            host_id,
+            body.path,
+            body.filename,
+            body.total_size,
+            resume_upload_id=body.upload_id,
+        )
+    except SftpUploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/{host_id}/upload/{upload_id}/status", response_model=SftpUploadStatusOut)
+def upload_session_status(
+    host_id: int,
+    upload_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("terminal:connect")),
+):
+    _get_authorized_host(db, user, host_id)
+    try:
+        return get_upload_status(user.id, host_id, upload_id)
+    except SftpUploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{host_id}/upload/{upload_id}/chunk", response_model=SftpUploadChunkOut)
+async def upload_session_chunk(
+    host_id: int,
+    upload_id: str,
+    offset: int = Query(..., ge=0),
+    chunk: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("terminal:connect")),
+):
+    _get_authorized_host(db, user, host_id)
+    data = await chunk.read()
+    try:
+        return save_chunk(user.id, host_id, upload_id, offset, data)
+    except SftpUploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/{host_id}/upload/{upload_id}/complete", response_model=MessageOut)
+def finish_upload_session(
+    host_id: int,
+    upload_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("terminal:connect")),
+):
+    host = _get_authorized_host(db, user, host_id)
+    try:
+        remote_path, filename, file_size = complete_upload(db, host, user.id, host_id, upload_id)
+        _audit_sftp(
+            user.id,
+            host_id,
+            "sftp:upload",
+            {
+                "path": remote_path,
+                "size": file_size,
+                "filename": filename,
+                "chunked": True,
+            },
+        )
+        return MessageOut(message="上传成功")
+    except SftpUploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/{host_id}/upload/{upload_id}", response_model=MessageOut)
+def cancel_upload_session(
+    host_id: int,
+    upload_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("terminal:connect")),
+):
+    _get_authorized_host(db, user, host_id)
+    try:
+        abort_upload(user.id, host_id, upload_id)
+        return MessageOut(message="上传已取消")
+    except SftpUploadError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

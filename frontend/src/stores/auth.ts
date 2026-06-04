@@ -9,6 +9,7 @@ const GROUP_MENU_PATHS = new Set([
   '/projects',
   '/ops',
   '/security',
+  '/tickets',
   '/system',
 ])
 

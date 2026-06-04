@@ -59,6 +59,36 @@ onMounted(load)
       <el-col :xs="24" :lg="12">
         <el-card>
           <template #header>
+            <span class="section-title">主机连通性</span>
+          </template>
+          <div class="metric-row">
+            <div class="metric-item">
+              <span class="metric-num success">{{ stats?.host_online_count ?? 0 }}</span>
+              <span class="metric-label">在线</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-num danger">{{ stats?.host_offline_count ?? 0 }}</span>
+              <span class="metric-label">离线</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-num">{{ stats?.host_unknown_count ?? 0 }}</span>
+              <span class="metric-label">未探测</span>
+            </div>
+            <div class="metric-item">
+              <span class="metric-num primary">
+                {{ stats?.host_online_rate != null ? `${Math.round(stats.host_online_rate * 100)}%` : '-' }}
+              </span>
+              <span class="metric-label">在线率</span>
+            </div>
+          </div>
+        </el-card>
+      </el-col>
+    </el-row>
+
+    <el-row :gutter="16" class="section-row">
+      <el-col :xs="24" :lg="12">
+        <el-card>
+          <template #header>
             <span class="section-title">发布流水线（近 7 天）</span>
           </template>
           <div class="metric-row">

@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.middleware.permissions import require_permission
-from app.models import App, AppEnv, AppEnvHost, AppEnvNode, CmdbNode, Credential, CredentialType, Host, ImageRegistry, PipelineRun, Project, ProjectMember, User
+from app.models import App, AppEnv, AppEnvHost, AppEnvNode, CmdbNode, Credential, CredentialType, Host, ImageRegistry, PipelineRun, Project, ProjectMember, RegistryProvider, User
 from app.services.env_definitions_service import validate_env_code
 from app.schemas import (
     AppCopyBody,
@@ -72,19 +72,19 @@ def _clear_git_runtime_settings(env: AppEnv) -> None:
     env.auto_install_runtime = False
 
 
-def _validate_git_credential(db: Session, credential_id: int | None) -> None:
-    if credential_id is None:
+def _validate_git_registry(db: Session, registry_id: int | None) -> None:
+    if registry_id is None:
         return
-    cred = db.query(Credential).filter(Credential.id == credential_id).first()
-    if not cred:
+    reg = db.query(ImageRegistry).filter(ImageRegistry.id == registry_id).first()
+    if not reg:
         raise HTTPException(status_code=400, detail="Git 凭证不存在")
-    if cred.cred_type != CredentialType.GIT_HTTP:
-        raise HTTPException(status_code=400, detail="请选择 Git 账号密码类型的凭证")
+    if reg.provider != RegistryProvider.GIT:
+        raise HTTPException(status_code=400, detail="请选择 Git 账号密码类型的仓库密钥")
 
 
 _GIT_ENV_FIELDS = (
     "git_repo_url",
-    "git_credential_id",
+    "git_registry_id",
     "git_workdir",
     "git_ref_mode",
     "git_ref_filter",
@@ -119,7 +119,7 @@ def _copy_app_to_project(db: Session, source_app: App, target_project: Project) 
             registry_id=env.registry_id,
             image_repo=env.image_repo,
             git_repo_url=env.git_repo_url,
-            git_credential_id=getattr(env, "git_credential_id", None),
+            git_registry_id=getattr(env, "git_registry_id", None),
             git_workdir=env.git_workdir,
             git_ref_mode=getattr(env, "git_ref_mode", "both"),
             git_ref_filter=getattr(env, "git_ref_filter", None),
@@ -249,7 +249,7 @@ def add_member(
 def list_apps(
     project_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("app:view")),
 ):
     _require_project_member(db, user, project_id)
     apps = db.query(App).filter(App.project_id == project_id).order_by(App.id.desc()).all()
@@ -366,9 +366,9 @@ def _env_out(db: Session, env: AppEnv) -> AppEnvOut:
         for n in db.query(CmdbNode).filter(CmdbNode.id.in_(node_ids)).all()
     ] if node_ids else []
     reg = db.query(ImageRegistry).filter(ImageRegistry.id == env.registry_id).first() if env.registry_id else None
-    git_cred = (
-        db.query(Credential).filter(Credential.id == env.git_credential_id).first()
-        if getattr(env, "git_credential_id", None)
+    git_reg = (
+        db.query(ImageRegistry).filter(ImageRegistry.id == env.git_registry_id).first()
+        if getattr(env, "git_registry_id", None)
         else None
     )
     return AppEnvOut(
@@ -380,8 +380,8 @@ def _env_out(db: Session, env: AppEnv) -> AppEnvOut:
         registry_name=reg.name if reg else None,
         image_repo=env.image_repo,
         git_repo_url=env.git_repo_url,
-        git_credential_id=getattr(env, "git_credential_id", None),
-        git_credential_name=git_cred.name if git_cred else None,
+        git_registry_id=getattr(env, "git_registry_id", None),
+        git_registry_name=git_reg.name if git_reg else None,
         git_workdir=env.git_workdir,
         git_ref_mode=getattr(env, "git_ref_mode", "both") or "both",
         git_ref_filter=getattr(env, "git_ref_filter", None),
@@ -413,7 +413,7 @@ def _env_out(db: Session, env: AppEnv) -> AppEnvOut:
 def list_apps_with_envs(
     project_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_permission("app:view")),
 ):
     _require_project_member(db, user, project_id)
     apps = db.query(App).filter(App.project_id == project_id).order_by(App.id.desc()).all()
@@ -471,7 +471,7 @@ def create_app_env(
     host_ids, node_ids = _normalize_git_env_bindings(deploy_type, publish_target, body.host_ids, body.node_ids)
     _validate_env_bindings(deploy_type, publish_target, host_ids, node_ids)
     if deploy_type == "git":
-        _validate_git_credential(db, body.git_credential_id)
+        _validate_git_registry(db, body.git_registry_id)
     env = AppEnv(
         app_id=app_id,
         env_name=env_name,
@@ -479,7 +479,7 @@ def create_app_env(
         registry_id=body.registry_id,
         image_repo=body.image_repo,
         git_repo_url=body.git_repo_url,
-        git_credential_id=body.git_credential_id,
+        git_registry_id=body.git_registry_id,
         git_workdir=body.git_workdir,
         git_ref_mode=(body.git_ref_mode or "both").strip().lower(),
         git_ref_filter=(body.git_ref_filter or "").strip() or None,
@@ -544,8 +544,8 @@ def update_app_env(
             setattr(env, field, val)
     deploy_type = (env.deploy_type or "docker").strip().lower()
     publish_target = (env.publish_target or "remote").strip().lower()
-    if body.git_credential_id is not None:
-        _validate_git_credential(db, body.git_credential_id)
+    if body.git_registry_id is not None:
+        _validate_git_registry(db, body.git_registry_id)
     host_ids = body.host_ids if body.host_ids is not None else [
         h.host_id for h in db.query(AppEnvHost).filter_by(app_env_id=env_id).all()
     ]

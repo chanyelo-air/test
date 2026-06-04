@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { jobsApi, type JobHost, type JobRun, type JobTemplate } from '@/api'
+import {
+  jobsApi,
+  type JobHost,
+  type JobMarketplaceCategory,
+  type JobMarketplaceTemplate,
+  type JobRun,
+  type JobTemplate,
+} from '@/api'
 
 const activeTab = ref('execute')
 const hosts = ref<JobHost[]>([])
@@ -12,6 +19,14 @@ const detailVisible = ref(false)
 const detailRun = ref<JobRun | null>(null)
 const templateDialogVisible = ref(false)
 const editingTemplate = ref<JobTemplate | null>(null)
+const marketCategory = ref('')
+const marketKeyword = ref('')
+const marketLoading = ref(false)
+const marketCategories = ref<JobMarketplaceCategory[]>([])
+const marketTemplates = ref<JobMarketplaceTemplate[]>([])
+const marketPreviewVisible = ref(false)
+const marketPreview = ref<JobMarketplaceTemplate | null>(null)
+const importingKey = ref('')
 
 const executeForm = ref({
   name: '',
@@ -42,6 +57,56 @@ async function loadHosts() {
 async function loadTemplates() {
   const { data } = await jobsApi.templates()
   templates.value = data
+}
+
+async function loadMarketCategories() {
+  try {
+    const { data } = await jobsApi.marketplaceCategories()
+    marketCategories.value = data
+  } catch {
+    marketCategories.value = []
+  }
+}
+
+async function loadMarketplace() {
+  marketLoading.value = true
+  try {
+    const { data } = await jobsApi.marketplaceTemplates({
+      category: marketCategory.value || undefined,
+      q: marketKeyword.value.trim() || undefined,
+    })
+    marketTemplates.value = data
+  } catch (e: any) {
+    marketTemplates.value = []
+    ElMessage.error(e?.response?.data?.detail || '加载模板市场失败，请确认后端已更新并重启')
+  } finally {
+    marketLoading.value = false
+  }
+}
+
+function openMarketPreview(item: JobMarketplaceTemplate) {
+  marketPreview.value = item
+  marketPreviewVisible.value = true
+}
+
+async function importMarketTemplate(item: JobMarketplaceTemplate, goExecute = false) {
+  importingKey.value = item.key
+  try {
+    const { data } = await jobsApi.importMarketplaceTemplate(item.key)
+    ElMessage.success(`已导入模板「${data.name}」`)
+    await loadTemplates()
+    if (goExecute) {
+      activeTab.value = 'execute'
+      executeForm.value.template_id = data.id
+      onTemplateSelect(data.id)
+    } else {
+      activeTab.value = 'templates'
+    }
+  } catch (e: any) {
+    ElMessage.error(e?.response?.data?.detail || '导入失败')
+  } finally {
+    importingKey.value = ''
+  }
 }
 
 async function loadRuns() {
@@ -165,6 +230,8 @@ function stopPolling() {
 
 onMounted(async () => {
   await loadAll()
+  await loadMarketCategories()
+  await loadMarketplace()
   if (hasActiveRuns()) startPolling()
 })
 
@@ -223,6 +290,60 @@ onUnmounted(stopPolling)
             <el-button type="primary" :loading="executing" @click="executeJob">并发执行</el-button>
           </el-form-item>
         </el-form>
+      </el-tab-pane>
+
+      <el-tab-pane label="模板市场" name="market">
+        <div class="market-toolbar">
+          <el-select v-model="marketCategory" clearable placeholder="全部分类" style="width: 140px" @change="loadMarketplace">
+            <el-option
+              v-for="cat in marketCategories"
+              :key="cat.key"
+              :label="cat.label"
+              :value="cat.key"
+            />
+          </el-select>
+          <el-input
+            v-model="marketKeyword"
+            clearable
+            placeholder="搜索名称 / 说明 / 标签"
+            style="width: 260px"
+            @keyup.enter="loadMarketplace"
+            @clear="loadMarketplace"
+          />
+          <el-button @click="loadMarketplace">搜索</el-button>
+        </div>
+        <div v-loading="marketLoading" class="market-grid">
+          <el-card v-for="item in marketTemplates" :key="item.key" shadow="hover" class="market-card">
+            <div class="market-card-head">
+              <div class="market-title">{{ item.name }}</div>
+              <el-tag size="small" type="info">{{ item.category_label }}</el-tag>
+            </div>
+            <p class="market-desc">{{ item.description }}</p>
+            <div class="market-tags">
+              <el-tag v-for="tag in item.tags" :key="tag" size="small" effect="plain">{{ tag }}</el-tag>
+              <el-tag size="small" effect="plain">{{ item.timeout_seconds }}s</el-tag>
+            </div>
+            <div class="market-actions">
+              <el-button link type="primary" @click="openMarketPreview(item)">预览脚本</el-button>
+              <el-button
+                type="primary"
+                plain
+                :loading="importingKey === item.key"
+                @click="importMarketTemplate(item)"
+              >
+                导入到项目
+              </el-button>
+              <el-button
+                type="success"
+                :loading="importingKey === item.key"
+                @click="importMarketTemplate(item, true)"
+              >
+                导入并执行
+              </el-button>
+            </div>
+          </el-card>
+        </div>
+        <el-empty v-if="!marketLoading && !marketTemplates.length" description="暂无匹配模板" />
       </el-tab-pane>
 
       <el-tab-pane label="脚本模板" name="templates">
@@ -286,6 +407,22 @@ onUnmounted(stopPolling)
     </template>
   </el-dialog>
 
+  <el-dialog v-model="marketPreviewVisible" :title="marketPreview?.name || '脚本预览'" width="720px">
+    <p v-if="marketPreview" class="market-preview-desc">{{ marketPreview.description }}</p>
+    <pre v-if="marketPreview" class="preview-pre">{{ marketPreview.script }}</pre>
+    <template #footer>
+      <el-button @click="marketPreviewVisible = false">关闭</el-button>
+      <el-button
+        v-if="marketPreview"
+        type="primary"
+        :loading="importingKey === marketPreview.key"
+        @click="importMarketTemplate(marketPreview); marketPreviewVisible = false"
+      >
+        导入到项目
+      </el-button>
+    </template>
+  </el-dialog>
+
   <el-drawer v-model="detailVisible" title="作业详情" size="60%">
     <template v-if="detailRun">
       <el-descriptions :column="2" border>
@@ -337,4 +474,66 @@ onUnmounted(stopPolling)
   overflow: auto;
 }
 .block-title { font-weight: 600; margin-bottom: 8px; }
+.market-toolbar {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.market-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 14px;
+}
+.market-card :deep(.el-card__body) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 180px;
+}
+.market-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+.market-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+.market-desc {
+  margin: 0;
+  font-size: 13px;
+  color: #606266;
+  line-height: 1.5;
+  flex: 1;
+}
+.market-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.market-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.market-preview-desc {
+  margin: 0 0 12px;
+  color: #606266;
+  font-size: 13px;
+}
+.preview-pre {
+  margin: 0;
+  padding: 12px;
+  background: #1e1e1e;
+  color: #d4d4d4;
+  border-radius: 4px;
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 420px;
+  overflow: auto;
+}
 </style>

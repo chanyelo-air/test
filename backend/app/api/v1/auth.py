@@ -54,6 +54,7 @@ MENU_DEFINITION: list[MenuItem] = [
         permission=None,
         children=[
             MenuItem(path="/ops/jobs", title="批量作业", permission="job:view"),
+            MenuItem(path="/ops/job-schedules", title="定时作业", permission="job:view"),
         ],
     ),
     MenuItem(
@@ -67,6 +68,15 @@ MENU_DEFINITION: list[MenuItem] = [
         ],
     ),
     MenuItem(
+        path="/tickets",
+        title="工单",
+        icon="Tickets",
+        permission=None,
+        children=[
+            MenuItem(path="/tickets/access-requests", title="权限工单", permission="ticket:view"),
+        ],
+    ),
+    MenuItem(
         path="/system",
         title="系统管理",
         icon="Setting",
@@ -75,6 +85,7 @@ MENU_DEFINITION: list[MenuItem] = [
             MenuItem(path="/system/users", title="用户管理", permission="user:view"),
             MenuItem(path="/system/roles", title="角色权限", permission="role:view"),
             MenuItem(path="/system/settings", title="全局配置", permission="settings:view"),
+            MenuItem(path="/system/job-marketplace", title="模板市场", permission="job:manage"),
             MenuItem(path="/system/asset-grants", title="资产授权", permission="asset_grant:view"),
             MenuItem(path="/system/audit-logs", title="审计日志", permission="audit:view"),
         ],

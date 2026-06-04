@@ -14,15 +14,28 @@ async def lifespan(_: FastAPI):
 
     from app.scripts.migrate import run_light_migrations
     from app.services.cloud_sync_scheduler import start_cloud_sync_scheduler, stop_cloud_sync_scheduler
+    from app.services.host_probe_scheduler import start_host_probe_scheduler, stop_host_probe_scheduler
+    from app.services.job_schedule_service import start_job_schedule_scheduler, stop_job_schedule_scheduler
+    from app.services.sftp_upload_service import cleanup_expired_uploads
 
     logger = logging.getLogger(__name__)
     try:
         run_light_migrations()
     except Exception:
         logger.exception("数据库轻量迁移失败，部分功能可能不可用")
+    try:
+        removed = cleanup_expired_uploads()
+        if removed:
+            logger.info("已清理过期 SFTP 分片上传任务 %s 个", removed)
+    except Exception:
+        logger.exception("清理 SFTP 分片上传缓存失败")
     start_cloud_sync_scheduler()
+    start_host_probe_scheduler()
+    start_job_schedule_scheduler()
     yield
     stop_cloud_sync_scheduler()
+    stop_host_probe_scheduler()
+    stop_job_schedule_scheduler()
 
 
 _is_prod = settings.app_env.lower() in ("production", "prod")

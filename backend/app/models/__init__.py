@@ -42,6 +42,13 @@ class GrantTargetType(str, enum.Enum):
     JOB = "job"
 
 
+class AccessRequestStatus(str, enum.Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+
+
 class CredentialType(str, enum.Enum):
     SSH_KEY = "ssh_key"
     SSH_PASSWORD = "ssh_password"
@@ -58,6 +65,7 @@ class RegistryProvider(str, enum.Enum):
     HARBOR = "harbor"
     ALIYUN = "aliyun"
     TENCENT = "tencent"
+    GIT = "git"
 
 
 class User(Base):
@@ -162,6 +170,7 @@ class Host(Base):
     inner_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     outer_ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_alive: Mapped[bool] = mapped_column(Boolean, default=True)
+    last_probed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     meta: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -263,6 +272,33 @@ class AssetGrant(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AccessRequest(Base):
+    __tablename__ = "access_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    applicant_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    reason: Mapped[str] = mapped_column(Text)
+    status: Mapped[AccessRequestStatus] = mapped_column(
+        Enum(AccessRequestStatus), default=AccessRequestStatus.PENDING, index=True
+    )
+    target_host_ids: Mapped[list] = mapped_column(JSON, default=list)
+    target_app_ids: Mapped[list] = mapped_column(JSON, default=list)
+    allow_actions: Mapped[list] = mapped_column(JSON, default=list)
+    approver_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    approve_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    grant_ids: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    applicant: Mapped["User"] = relationship(foreign_keys=[applicant_id])
+    approver: Mapped["User | None"] = relationship(foreign_keys=[approver_id])
+    project: Mapped["Project"] = relationship()
+
+
 class Project(Base):
     __tablename__ = "projects"
 
@@ -330,8 +366,8 @@ class AppEnv(Base):
     volumes: Mapped[list | None] = mapped_column(JSON, nullable=True)
     deploy_type: Mapped[str] = mapped_column(String(16), default="docker")
     git_repo_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
-    git_credential_id: Mapped[int | None] = mapped_column(
-        ForeignKey("credentials.id", ondelete="SET NULL"), nullable=True
+    git_registry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("image_registries.id", ondelete="SET NULL"), nullable=True
     )
     git_workdir: Mapped[str | None] = mapped_column(String(512), nullable=True)
     git_ref_mode: Mapped[str] = mapped_column(String(16), default="both")
@@ -345,6 +381,7 @@ class AppEnv(Base):
     publish_target: Mapped[str] = mapped_column(String(16), default="remote")
     publish_mode: Mapped[str] = mapped_column(String(16), default="auto")
     approval_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    deploy_online_hosts_only: Mapped[bool] = mapped_column(Boolean, default=False)
     binary_artifact_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     deploy_script: Mapped[str | None] = mapped_column(Text, nullable=True)
 
@@ -397,6 +434,12 @@ class PipelineRun(Base):
     build_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     publish_target: Mapped[str | None] = mapped_column(String(16), nullable=True)
     artifact_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    git_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    resolved_image_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    artifact_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    rollback_source_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("pipeline_runs.id", ondelete="SET NULL"), nullable=True
+    )
     status: Mapped[str] = mapped_column(String(32), default="pending")
     current_step: Mapped[str | None] = mapped_column(String(32), nullable=True)
     triggered_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
@@ -405,6 +448,7 @@ class PipelineRun(Base):
     approval_comment: Mapped[str | None] = mapped_column(String(512), nullable=True)
     approval_code_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
     approval_code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    online_hosts_only: Mapped[bool] = mapped_column(Boolean, default=False)
     logs: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -443,6 +487,78 @@ class JobTemplate(Base):
     )
 
 
+class JobMarketplaceCategory(Base):
+    __tablename__ = "job_marketplace_categories"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    label: Mapped[str] = mapped_column(String(64))
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    templates: Mapped[list["JobMarketplaceTemplate"]] = relationship(
+        back_populates="category", cascade="all, delete-orphan"
+    )
+
+
+class JobMarketplaceTemplate(Base):
+    __tablename__ = "job_marketplace_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    category_id: Mapped[int] = mapped_column(
+        ForeignKey("job_marketplace_categories.id", ondelete="RESTRICT"), index=True
+    )
+    description: Mapped[str] = mapped_column(String(512), default="")
+    script: Mapped[str] = mapped_column(Text)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, default=120)
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    category: Mapped[JobMarketplaceCategory] = relationship(back_populates="templates")
+
+
+class JobSchedule(Base):
+    __tablename__ = "job_schedules"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(
+        ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(128))
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    template_id: Mapped[int | None] = mapped_column(
+        ForeignKey("job_templates.id", ondelete="SET NULL"), nullable=True
+    )
+    script: Mapped[str] = mapped_column(Text)
+    host_ids: Mapped[list] = mapped_column(JSON, default=list)
+    timeout_seconds: Mapped[int] = mapped_column(Integer, default=120)
+    cron_expression: Mapped[str] = mapped_column(String(128))
+    timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai")
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_run_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    last_job_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("job_runs.id", ondelete="SET NULL"), nullable=True
+    )
+    next_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
 class JobRun(Base):
     __tablename__ = "job_runs"
 
@@ -453,6 +569,9 @@ class JobRun(Base):
     name: Mapped[str] = mapped_column(String(128))
     script: Mapped[str] = mapped_column(Text)
     template_id: Mapped[int | None] = mapped_column(ForeignKey("job_templates.id", ondelete="SET NULL"), nullable=True)
+    schedule_id: Mapped[int | None] = mapped_column(
+        ForeignKey("job_schedules.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     host_ids: Mapped[list] = mapped_column(JSON, default=list)
     timeout_seconds: Mapped[int] = mapped_column(Integer, default=120)
     status: Mapped[str] = mapped_column(String(32), default="pending")

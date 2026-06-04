@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { rbacApi, type RbacPermission, type RbacRole } from '@/api'
 import {
-  PERMISSION_NAV_GROUPS,
   collectChildCodes,
   collectGroupCodes,
   type PermissionNavChild,
@@ -15,6 +14,7 @@ import {
 const auth = useAuthStore()
 const roles = ref<RbacRole[]>([])
 const permissions = ref<RbacPermission[]>([])
+const permissionNavGroups = ref<PermissionNavGroup[]>([])
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editingRole = ref<RbacRole | null>(null)
@@ -28,10 +28,24 @@ const form = ref({
 
 const canManage = computed(() => auth.hasPermission('role:manage'))
 
+const BUILTIN_ROLES = new Set(['admin', 'viewer'])
+
+function canDeleteRole(role: RbacRole) {
+  return !BUILTIN_ROLES.has(role.name)
+}
+
 const permByCode = computed(() => new Map(permissions.value.map((p) => [p.code, p])))
 
 function resolvePerms(codes: string[]): RbacPermission[] {
   return codes.map((code) => permByCode.value.get(code)).filter(Boolean) as RbacPermission[]
+}
+
+function permDisplayName(p: RbacPermission, child?: PermissionNavChild) {
+  return child?.labels?.[p.code]?.name ?? p.name
+}
+
+function permDisplayDesc(p: RbacPermission, child?: PermissionNavChild) {
+  return child?.labels?.[p.code]?.description ?? p.description
 }
 
 function permIdsFromCodes(codes: string[]): number[] {
@@ -102,9 +116,14 @@ const filteredRoles = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const [r, p] = await Promise.all([rbacApi.roles(), rbacApi.permissions()])
+    const [r, p, g] = await Promise.all([
+      rbacApi.roles(),
+      rbacApi.permissions(),
+      rbacApi.permissionNavGroups(),
+    ])
     roles.value = r.data
     permissions.value = p.data
+    permissionNavGroups.value = g.data
   } catch (e: any) {
     ElMessage.error(e?.response?.data?.detail || '加载角色失败')
   } finally {
@@ -144,6 +163,22 @@ async function save() {
   }
 }
 
+async function removeRole(role: RbacRole) {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除角色「${role.name}」？删除后不可恢复，关联的资产授权也会被移除。`,
+      '删除角色',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+    await rbacApi.deleteRole(role.id)
+    ElMessage.success('角色已删除')
+    await load()
+  } catch (e: any) {
+    if (e === 'cancel' || e === 'close') return
+    ElMessage.error(e?.response?.data?.detail || '删除失败')
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -176,6 +211,7 @@ onMounted(load)
           <template #default="{ row }">
             <span class="role-name">{{ row.name }}</span>
             <el-tag v-if="row.name === 'admin'" size="small" type="danger" class="tag-gap">内置</el-tag>
+            <el-tag v-else-if="row.name === 'viewer'" size="small" type="info" class="tag-gap">内置</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="描述" min-width="180">
@@ -199,9 +235,10 @@ onMounted(load)
             <span v-else class="text-muted">未配置权限</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="canManage" label="操作" width="88" fixed="right">
+        <el-table-column v-if="canManage" label="操作" width="120" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openDialog(row)">编辑</el-button>
+            <el-button v-if="canDeleteRole(row)" link type="danger" @click="removeRole(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -224,7 +261,7 @@ onMounted(load)
       </el-form-item>
       <el-form-item label="权限">
         <div class="perm-panel">
-          <div v-for="group in PERMISSION_NAV_GROUPS" :key="group.key" class="nav-group">
+          <div v-for="group in permissionNavGroups" :key="group.key" class="nav-group">
             <div class="nav-group-head">
               <el-checkbox
                 :model-value="isGroupAllSelected(group)"
@@ -251,11 +288,12 @@ onMounted(load)
                 <el-checkbox-group v-model="form.permission_ids" class="perm-list">
                   <el-checkbox
                     v-for="p in resolvePerms(child.codes)"
-                    :key="p.id"
+                    :key="`${child.title}-${p.id}`"
                     :label="p.id"
                     class="perm-item"
                   >
-                    <span class="perm-name">{{ p.name }}</span>
+                    <span class="perm-name">{{ permDisplayName(p, child) }}</span>
+                    <span v-if="permDisplayDesc(p, child)" class="perm-desc">{{ permDisplayDesc(p, child) }}</span>
                     <span class="perm-code">{{ p.code }}</span>
                   </el-checkbox>
                 </el-checkbox-group>
@@ -270,6 +308,7 @@ onMounted(load)
                 class="perm-item"
               >
                 <span class="perm-name">{{ p.name }}</span>
+                <span v-if="p.description" class="perm-desc">{{ p.description }}</span>
                 <span class="perm-code">{{ p.code }}</span>
               </el-checkbox>
             </el-checkbox-group>
@@ -378,6 +417,11 @@ onMounted(load)
 .perm-name {
   font-size: 13px;
   color: var(--op-text);
+}
+
+.perm-desc {
+  font-size: 11px;
+  color: var(--op-text-muted);
 }
 
 .perm-code {

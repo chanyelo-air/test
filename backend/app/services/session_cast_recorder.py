@@ -1,12 +1,14 @@
 import json
+import threading
 import time
 from datetime import datetime, timezone
 
+from sqlalchemy import text
+
 from app.core.database import SessionLocal
-from app.models import TerminalSessionRecord
 
 MAX_RECORDING = 2 * 1024 * 1024
-FLUSH_BATCH = 15
+FLUSH_BATCH = 40
 
 
 class SessionCastRecorder:
@@ -20,6 +22,9 @@ class SessionCastRecorder:
         self._started = time.monotonic()
         self._pending: list[str] = []
         self._header_written = False
+        self._stored_bytes = 0
+        self._bytes_loaded = False
+        self._lock = threading.Lock()
         self.flush_header()
 
     def _elapsed(self) -> float:
@@ -40,7 +45,7 @@ class SessionCastRecorder:
             return
         self._pending.append(self._ensure_header())
         self._header_written = True
-        self.flush()
+        self.flush(sync=True)
 
     def record_output(self, data: str) -> None:
         if data:
@@ -60,30 +65,62 @@ class SessionCastRecorder:
             self._pending.append(self._ensure_header())
             self._header_written = True
         line = json.dumps([self._elapsed(), event_type, data], ensure_ascii=False)
-        self._pending.append(line)
-        if len(self._pending) >= FLUSH_BATCH:
+        with self._lock:
+            self._pending.append(line)
+            should_flush = len(self._pending) >= FLUSH_BATCH
+        if should_flush:
             self.flush()
 
-    def flush(self) -> None:
-        if not self._pending:
+    def _write_chunk(self, chunk: str) -> None:
+        if not chunk:
             return
-        lines = self._pending
-        self._pending = []
         db = SessionLocal()
         try:
-            record = db.query(TerminalSessionRecord).filter(TerminalSessionRecord.id == self.record_id).first()
-            if not record or record.status != "active":
+            if not self._bytes_loaded:
+                row = db.execute(
+                    text(
+                        "SELECT COALESCE(LENGTH(transcript), 0) FROM terminal_session_records "
+                        "WHERE id = :id AND status = 'active'"
+                    ),
+                    {"id": self.record_id},
+                ).scalar()
+                if row is None:
+                    return
+                self._stored_bytes = int(row)
+                self._bytes_loaded = True
+            if self._stored_bytes >= MAX_RECORDING:
                 return
-            chunk = "\n".join(lines) + "\n"
-            current = record.transcript or ""
-            if len(current) >= MAX_RECORDING:
+            allowed = MAX_RECORDING - self._stored_bytes
+            to_write = chunk[:allowed]
+            if not to_write:
                 return
-            allowed = MAX_RECORDING - len(current)
-            record.transcript = current + chunk[:allowed]
-            record.recording_format = "asciicast"
-            db.commit()
+            updated = db.execute(
+                text(
+                    "UPDATE terminal_session_records "
+                    "SET transcript = COALESCE(transcript, '') || :chunk, recording_format = 'asciicast' "
+                    "WHERE id = :id AND status = 'active'"
+                ),
+                {"chunk": to_write, "id": self.record_id},
+            )
+            if updated.rowcount:
+                db.commit()
+                self._stored_bytes += len(to_write)
         finally:
             db.close()
+
+    def flush(self, *, sync: bool = False) -> None:
+        with self._lock:
+            if not self._pending:
+                return
+            lines = self._pending
+            self._pending = []
+        chunk = "\n".join(lines) + "\n"
+
+        if sync:
+            self._write_chunk(chunk)
+            return
+
+        threading.Thread(target=self._write_chunk, args=(chunk,), daemon=True).start()
 
 
 def normalize_asciicast(transcript: str | None) -> str:

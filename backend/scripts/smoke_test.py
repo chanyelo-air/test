@@ -174,6 +174,11 @@ def main() -> int:
         is_approval_allowed,
         record_approval_failure,
     )
+    from app.services.login_rate_limit import (
+        clear_login_failures,
+        is_login_allowed,
+        record_login_failure,
+    )
 
     clear_approval_failures(1, 1)
     for _ in range(5):
@@ -183,6 +188,15 @@ def main() -> int:
     else:
         fail("approval rate limit", "should block")
     clear_approval_failures(1, 1)
+
+    clear_login_failures("127.0.0.1", "rate_test")
+    for _ in range(10):
+        record_login_failure("127.0.0.1", "rate_test")
+    if not is_login_allowed("127.0.0.1", "rate_test"):
+        ok("login rate limit after 10 failures")
+    else:
+        fail("login rate limit", "should block after 10 failures")
+    clear_login_failures("127.0.0.1", "rate_test")
 
     # logout
     r = client.post("/api/v1/auth/logout", headers=csrf_headers())

@@ -15,6 +15,17 @@ def require_permission(permission_code: str):
     return checker
 
 
+def require_any_permission(*permission_codes: str):
+    """满足任一功能权限即可（用于发布中心页面复用 CMDB/密钥只读接口）。"""
+
+    def checker(user=Depends(get_current_user)):
+        if any(auth_engine.has_func_permission(user, code) for code in permission_codes):
+            return user
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无功能权限")
+
+    return checker
+
+
 def require_project_scope(project_id_header: str | None = Header(default=None, alias="X-Project-Id")):
     def checker(
         user=Depends(get_current_user),

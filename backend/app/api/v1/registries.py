@@ -7,8 +7,8 @@ from app.api.deps import get_current_project_id
 from app.models import Project, User
 from app.core.crypto import encrypt_secret
 from app.core.database import get_db
-from app.middleware.permissions import require_permission
-from app.models import ImageRegistry, RegistryProvider
+from app.middleware.permissions import require_any_permission, require_permission
+from app.models import AppEnv, ImageRegistry, RegistryProvider
 from app.schemas import (
     MessageOut,
     RegistryCreate,
@@ -66,6 +66,12 @@ def _unique_registry_name(db: Session, project_id: int, base_name: str) -> str:
 
 def _validate_registry_body(body: RegistryCreate) -> None:
     provider = body.provider
+    if provider == RegistryProvider.GIT.value:
+        if not (body.username or "").strip():
+            raise HTTPException(status_code=400, detail="Git 凭证需填写用户名")
+        if not (body.secret or "").strip():
+            raise HTTPException(status_code=400, detail="Git 凭证需填写密码")
+        return
     if provider == RegistryProvider.HARBOR.value and not body.registry_url:
         raise HTTPException(status_code=400, detail="Harbor 需填写仓库地址")
     if provider in {RegistryProvider.ALIYUN.value, RegistryProvider.TENCENT.value}:
@@ -79,7 +85,7 @@ def _validate_registry_body(body: RegistryCreate) -> None:
 def list_registries(
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
-    _: object = Depends(require_permission("registry:view")),
+    _: object = Depends(require_any_permission("registry:view", "app:view", "app:manage")),
 ):
     return (
         db.query(ImageRegistry)
@@ -97,11 +103,14 @@ def create_registry(
     _: object = Depends(require_permission("registry:manage")),
 ):
     _validate_registry_body(body)
+    registry_url = (body.registry_url or "").strip().rstrip("/")
+    if body.provider == RegistryProvider.GIT.value and not registry_url:
+        registry_url = "git"
     reg = ImageRegistry(
         project_id=project_id,
         name=body.name,
         provider=RegistryProvider(body.provider),
-        registry_url=body.registry_url.strip().rstrip("/"),
+        registry_url=registry_url,
         namespace=body.namespace,
         username=body.username,
         encrypted_payload=encrypt_secret(_build_secret(body.auth_type, body.secret, body.username)),
@@ -204,9 +213,16 @@ def delete_registry(
     _: object = Depends(require_permission("registry:manage")),
 ):
     reg = _get_registry(db, project_id, registry_id)
+    git_count = db.query(AppEnv).filter(AppEnv.git_registry_id == registry_id).count()
+    image_count = db.query(AppEnv).filter(AppEnv.registry_id == registry_id).count()
     db.delete(reg)
     db.commit()
-    return MessageOut(message="删除成功")
+    parts = ["删除成功"]
+    if git_count:
+        parts.append(f"{git_count} 个 Git 任务已解除绑定")
+    if image_count:
+        parts.append(f"{image_count} 个任务已解除镜像仓库绑定")
+    return MessageOut(message="；".join(parts) if len(parts) > 1 else parts[0])
 
 
 @router.post("/{registry_id}/test", response_model=MessageOut)
@@ -217,6 +233,8 @@ def test_registry(
     _: object = Depends(require_permission("registry:manage")),
 ):
     reg = _get_registry(db, project_id, registry_id)
+    if reg.provider == RegistryProvider.GIT:
+        return MessageOut(message="Git 凭证已保存")
     try:
         registry_service.test_connection(reg)
     except RegistryServiceError as exc:
@@ -240,6 +258,8 @@ def search_repositories(
         reg = _get_registry(db, project_id, registry_id)
         if not reg.is_active:
             raise HTTPException(status_code=404, detail="镜像仓库未启用")
+        if reg.provider == RegistryProvider.GIT:
+            raise HTTPException(status_code=400, detail="Git 凭证不支持镜像搜索")
         try:
             results = registry_service.search_repositories(reg, q, limit=limit)
         except RegistryServiceError as exc:
@@ -250,6 +270,7 @@ def search_repositories(
             .filter(ImageRegistry.project_id == project_id, ImageRegistry.is_active.is_(True))
             .all()
         )
+        regs = [r for r in regs if r.provider != RegistryProvider.GIT]
         results = registry_service.search_all(regs, q, limit=limit)
         if not results:
             results = registry_service.legacy_harbor_search(q, limit=limit)
@@ -265,6 +286,8 @@ def list_repository_tags(
     _: object = Depends(require_permission("registry:view")),
 ):
     reg = _get_registry(db, project_id, registry_id)
+    if reg.provider == RegistryProvider.GIT:
+        raise HTTPException(status_code=400, detail="Git 凭证不支持查询镜像 Tag")
     try:
         tags = registry_service.list_tags(reg, image_repo)
     except RegistryServiceError as exc:

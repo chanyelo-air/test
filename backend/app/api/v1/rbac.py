@@ -20,6 +20,8 @@ from app.models import (
 )
 from app.schemas import (
     MessageOut,
+    PermissionNavChildOut,
+    PermissionNavGroupOut,
     PermissionOut,
     RoleCreate,
     RoleOut,
@@ -31,6 +33,8 @@ from app.schemas import (
 from app.services.auth_service import get_user_permissions
 
 router = APIRouter(prefix="/rbac", tags=["RBAC"])
+
+PROTECTED_ROLE_NAMES = frozenset({"admin", "viewer"})
 
 
 def _role_out(role: Role) -> RoleOut:
@@ -64,6 +68,13 @@ def list_permissions(
     _: User = Depends(require_permission("role:view")),
 ):
     return db.query(Permission).order_by(Permission.module, Permission.code).all()
+
+
+@router.get("/permission-nav-groups", response_model=list[PermissionNavGroupOut])
+def list_permission_nav_groups(_: User = Depends(require_permission("role:view"))):
+    from app.config.permission_catalog import PERMISSION_NAV_GROUPS
+
+    return [PermissionNavGroupOut.model_validate(group) for group in PERMISSION_NAV_GROUPS]
 
 
 @router.get("/roles", response_model=list[RoleOut])
@@ -115,6 +126,33 @@ def update_role(
     db.commit()
     role = db.query(Role).options(joinedload(Role.permissions)).filter(Role.id == role_id).first()
     return _role_out(role)
+
+
+@router.delete("/roles/{role_id}", response_model=MessageOut)
+def delete_role(
+    role_id: int,
+    db: Session = Depends(get_db),
+    _: User = Depends(require_permission("role:manage")),
+):
+    role = db.query(Role).filter(Role.id == role_id).first()
+    if not role:
+        raise HTTPException(status_code=404, detail="角色不存在")
+    if role.name in PROTECTED_ROLE_NAMES:
+        raise HTTPException(status_code=400, detail="内置角色不可删除")
+    user_count = db.query(UserRole).filter(UserRole.role_id == role_id).count()
+    if user_count > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"仍有 {user_count} 个用户持有该角色，请先调整用户角色后再删除",
+        )
+    db.query(AssetGrant).filter(
+        AssetGrant.grantee_type == GranteeType.ROLE,
+        AssetGrant.grantee_id == role_id,
+    ).delete(synchronize_session=False)
+    db.query(RolePermission).filter(RolePermission.role_id == role_id).delete(synchronize_session=False)
+    db.delete(role)
+    db.commit()
+    return MessageOut(message="角色已删除")
 
 
 @router.get("/users", response_model=list[UserOut])

@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    access_requests,
     asset_grants,
     audit,
     auth,
@@ -25,6 +26,7 @@ api_router.include_router(dashboard.router)
 api_router.include_router(rbac.router)
 api_router.include_router(cmdb.router)
 api_router.include_router(asset_grants.router)
+api_router.include_router(access_requests.router)
 api_router.include_router(cloud_sync.router)
 api_router.include_router(projects.router)
 api_router.include_router(registries.router)

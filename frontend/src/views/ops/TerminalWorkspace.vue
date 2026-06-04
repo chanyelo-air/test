@@ -111,7 +111,14 @@ function onTabClose(_hostId: number) {
 
 watch(modeTab, () => {
   if (modeTab.value === 'terminal' && activeHost.value) {
-    nextTick(() => terminalPanel.value?.openHost(activeHost.value!))
+    const tab = terminalStore.tabs.find((t) => t.host.id === activeHost.value!.id)
+    nextTick(() => {
+      if (tab) {
+        terminalPanel.value?.switchTo(tab.tabId)
+      } else {
+        terminalPanel.value?.openHost(activeHost.value!)
+      }
+    })
   }
   updateQuery()
 })

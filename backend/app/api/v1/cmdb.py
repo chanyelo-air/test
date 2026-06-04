@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_project_id, get_current_user
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.database import get_db
-from app.middleware.permissions import require_permission
+from app.middleware.permissions import require_any_permission, require_permission
 from app.models import AppEnv, CmdbNode, Credential, CredentialType, Host, HostType, Project, User
 from app.schemas import (
     CmdbImportResult,
@@ -25,6 +25,8 @@ from app.schemas import (
     HostListOut,
     HostMoveBody,
     HostOut,
+    HostProbeBatchOut,
+    HostProbeBody,
     HostUpdate,
     MessageOut,
 )
@@ -36,6 +38,7 @@ from app.services.cmdb_service import (
     import_hosts_excel,
     validate_cloud_aksk_secret,
 )
+from app.services.host_probe_service import HOST_PROBE_METHOD, probe_host, probe_hosts, probe_timeout_seconds
 from app.services.project_scope import get_project_host, get_project_node
 from app.services.ssh_key import load_private_key, validate_private_key
 
@@ -58,6 +61,7 @@ def _host_list_out(db: Session, host: Host) -> HostListOut:
         inner_ip=host.inner_ip,
         outer_ip=host.outer_ip,
         is_alive=host.is_alive,
+        last_probed_at=host.last_probed_at,
         meta=host.meta,
         jump_host_name=jump.name if jump else None,
         credential_name=cred.name if cred else None,
@@ -95,7 +99,7 @@ def get_node_tree(
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
     user=Depends(get_current_user),
-    _: object = Depends(require_permission("cmdb:view")),
+    _: object = Depends(require_any_permission("cmdb:view", "app:view", "app:manage")),
 ):
     nodes = auth_engine.accessible_cmdb_nodes(db, user, project_id)
     return _build_tree(nodes)
@@ -106,7 +110,7 @@ def list_all_hosts(
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
     user=Depends(get_current_user),
-    _: object = Depends(require_permission("cmdb:view")),
+    _: object = Depends(require_any_permission("cmdb:view", "app:view", "app:manage")),
 ):
     hosts = db.query(Host).filter(Host.project_id == project_id).order_by(Host.id.desc()).all()
     visible = auth_engine.filter_hosts_for_user(db, user, hosts, project_id)
@@ -372,13 +376,11 @@ def _validate_credential_secret(cred_type: CredentialType, secret: str, passphra
     return secret
 
 
-def _credential_usage(db: Session, cred_id: int) -> tuple[int, int]:
-    host_count = db.query(Host).filter(Host.credential_id == cred_id).count()
-    git_count = db.query(AppEnv).filter(AppEnv.git_credential_id == cred_id).count()
-    return host_count, git_count
+def _credential_usage(db: Session, cred_id: int) -> int:
+    return db.query(Host).filter(Host.credential_id == cred_id).count()
 
 
-_COPYABLE_CREDENTIAL_TYPES = frozenset({CredentialType.CLOUD_AKSK, CredentialType.GIT_HTTP})
+_COPYABLE_CREDENTIAL_TYPES = frozenset({CredentialType.CLOUD_AKSK})
 
 
 def _unique_credential_name(db: Session, project_id: int, base_name: str) -> str:
@@ -411,8 +413,8 @@ def create_credential(
     _: object = Depends(require_permission("credential:manage")),
 ):
     cred_type = CredentialType(body.cred_type)
-    if cred_type == CredentialType.GIT_HTTP and not (body.username or "").strip():
-        raise HTTPException(status_code=400, detail="Git 用户名不能为空")
+    if cred_type == CredentialType.GIT_HTTP:
+        raise HTTPException(status_code=400, detail="Git 账号密码请在「密钥中心 → 仓库密钥」中添加")
     secret = _validate_credential_secret(cred_type, body.secret, body.passphrase, body.description)
     cred = Credential(
         project_id=project_id,
@@ -566,14 +568,12 @@ def delete_credential(
     cred = db.query(Credential).filter(Credential.id == cred_id, Credential.project_id == project_id).first()
     if not cred:
         raise HTTPException(status_code=404, detail="凭证不存在")
-    host_count, git_count = _credential_usage(db, cred_id)
+    host_count = _credential_usage(db, cred_id)
     db.delete(cred)
     db.commit()
     parts = ["删除成功"]
     if host_count:
         parts.append(f"{host_count} 台主机已解除绑定")
-    if git_count:
-        parts.append(f"{git_count} 个 Git 任务已解除绑定")
     return MessageOut(message="；".join(parts))
 
 
@@ -605,3 +605,53 @@ async def import_hosts(
         return import_hosts_excel(db, data, node_id)
     except CmdbServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _probe_timeout(db: Session) -> float:
+    return probe_timeout_seconds(db)
+
+
+@router.post("/hosts/probe", response_model=HostProbeBatchOut)
+def probe_project_hosts(
+    body: HostProbeBody,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    user=Depends(get_current_user),
+    _: object = Depends(require_permission("cmdb:view")),
+):
+    if body.host_ids:
+        hosts = []
+        for host_id in body.host_ids:
+            host = get_project_host(db, project_id, host_id)
+            if host:
+                hosts.append(host)
+        visible = auth_engine.filter_hosts_for_user(db, user, hosts, project_id)
+    else:
+        all_hosts = db.query(Host).filter(Host.project_id == project_id).order_by(Host.id.asc()).all()
+        visible = auth_engine.filter_hosts_for_user(db, user, all_hosts, project_id)
+    timeout = _probe_timeout(db)
+    return probe_hosts(db, visible, method=HOST_PROBE_METHOD, timeout=timeout)
+
+
+@router.post("/hosts/{host_id}/probe", response_model=HostProbeBatchOut)
+def probe_single_host(
+    host_id: int,
+    db: Session = Depends(get_db),
+    project_id: int = Depends(get_current_project_id),
+    user=Depends(get_current_user),
+    _: object = Depends(require_permission("cmdb:view")),
+):
+    host = get_project_host(db, project_id, host_id)
+    if not host:
+        raise HTTPException(status_code=404, detail="主机不存在")
+    visible = auth_engine.filter_hosts_for_user(db, user, [host], project_id)
+    if not visible:
+        raise HTTPException(status_code=403, detail="无权探测该主机")
+    timeout = _probe_timeout(db)
+    result = probe_host(db, visible[0], method=HOST_PROBE_METHOD, timeout=timeout)
+    return {
+        "total": 1,
+        "online": 1 if result["is_alive"] else 0,
+        "offline": 0 if result["is_alive"] else 1,
+        "results": [result],
+    }

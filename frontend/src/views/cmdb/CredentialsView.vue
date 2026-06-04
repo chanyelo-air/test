@@ -19,7 +19,7 @@ const auth = useAuthStore()
 const projectStore = useProjectStore()
 const canManage = computed(() => auth.hasPermission('credential:manage'))
 
-const COPYABLE_CRED_TYPES = new Set(['cloud_aksk', 'git_http'])
+const COPYABLE_CRED_TYPES = new Set(['cloud_aksk'])
 
 function canCopyCredential(row: CredentialRow) {
   return COPYABLE_CRED_TYPES.has(row.cred_type)
@@ -51,18 +51,16 @@ const form = ref({
 
 const isSshKey = computed(() => form.value.cred_type === 'ssh_key')
 const isCloudAkSk = computed(() => form.value.cred_type === 'cloud_aksk')
-const isGitHttp = computed(() => form.value.cred_type === 'git_http')
 
 const CRED_TYPE_LABELS: Record<string, string> = {
   ssh_key: 'SSH 私钥',
   ssh_password: 'SSH 密码',
   cloud_aksk: '云 AK/SK',
-  git_http: 'Git 账号密码',
 }
 
 async function load() {
   const { data } = await cmdbApi.credentials()
-  list.value = data
+  list.value = data.filter((c) => c.cred_type !== 'git_http')
 }
 
 function resetForm() {
@@ -84,7 +82,7 @@ function openDialog(row?: CredentialRow) {
     form.value = {
       name: row.name,
       cred_type: row.cred_type,
-      username: row.username || (row.cred_type === 'git_http' ? '' : 'root'),
+      username: row.username || 'root',
       cloud_provider: row.description || 'aliyun',
       access_key: row.cred_type === 'cloud_aksk' ? row.username || '' : '',
       secret_key: '',
@@ -146,10 +144,6 @@ async function save() {
     }
   } else if (!editing.value && !form.value.secret.trim()) {
     ElMessage.warning('请填写密钥或密码')
-    return
-  }
-  if (isGitHttp.value && !form.value.username.trim()) {
-    ElMessage.warning('请填写 Git 用户名')
     return
   }
 
@@ -294,7 +288,6 @@ onMounted(async () => {
         <el-select v-model="form.cred_type" :disabled="!!editing">
           <el-option label="SSH 私钥" value="ssh_key" />
           <el-option label="SSH 密码" value="ssh_password" />
-          <el-option label="Git 账号密码" value="git_http" />
           <el-option label="云 AK/SK" value="cloud_aksk" />
         </el-select>
       </el-form-item>
@@ -324,9 +317,9 @@ onMounted(async () => {
         </el-form-item>
       </template>
       <template v-else>
-        <el-form-item :label="isGitHttp ? 'Git 用户名' : '用户名'" :required="isGitHttp">
+        <el-form-item label="用户名" :required="false">
           <div class="input-with-copy">
-            <el-input v-model="form.username" :placeholder="isGitHttp ? 'Git 登录用户名' : 'root'" />
+            <el-input v-model="form.username" placeholder="root" />
             <CopyTextButton :text="form.username" label="用户名" />
           </div>
         </el-form-item>
@@ -345,7 +338,7 @@ onMounted(async () => {
             <CopyTextButton v-if="form.secret" :text="form.secret" label="私钥" />
           </div>
         </el-form-item>
-        <el-form-item v-else :label="isGitHttp ? 'Git 密码' : '密码'" :required="!editing">
+        <el-form-item v-else label="密码" :required="!editing">
           <div class="input-with-copy">
             <el-input
               v-model="form.secret"
@@ -353,7 +346,7 @@ onMounted(async () => {
               show-password
               :placeholder="editing ? '留空表示不修改' : undefined"
             />
-            <CopyTextButton v-if="form.secret" :text="form.secret" :label="isGitHttp ? 'Git 密码' : '密码'" />
+            <CopyTextButton v-if="form.secret" :text="form.secret" label="密码" />
           </div>
         </el-form-item>
         <el-form-item v-if="isSshKey" label="密钥口令">
@@ -383,14 +376,6 @@ onMounted(async () => {
         show-icon
         style="margin-bottom: 16px"
         title="云 AK/SK 用于全局配置中的云主机同步规则，需具备只读云 API 权限"
-      />
-      <el-alert
-        v-if="isGitHttp"
-        type="info"
-        :closable="false"
-        show-icon
-        style="margin-bottom: 16px"
-        title="用于 HTTPS Git 仓库拉取代码，在「任务配置」中绑定到 Git 任务"
       />
     </el-form>
     <template #footer>

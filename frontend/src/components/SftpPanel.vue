@@ -23,6 +23,21 @@ const mkdirVisible = ref(false)
 const mkdirName = ref('')
 
 const uploadInput = ref<HTMLInputElement | null>(null)
+const uploading = ref(false)
+const uploadPercent = ref(0)
+const uploadFileName = ref('')
+const uploadPhase = ref<'uploading' | 'processing' | 'done'>('uploading')
+
+const uploadStatusLabel = computed(() => {
+  if (uploadPhase.value === 'processing') return `正在写入远程服务器：${uploadFileName.value}`
+  if (uploadPhase.value === 'done') return `上传完成：${uploadFileName.value}`
+  return `正在上传：${uploadFileName.value}`
+})
+
+const uploadPercentLabel = computed(() => {
+  if (uploadPhase.value === 'processing') return '写入中…'
+  return `${uploadPercent.value}%`
+})
 
 const breadcrumbs = computed(() => {
   const parts = currentPath.value === '/' ? [] : currentPath.value.split('/').filter(Boolean)
@@ -120,13 +135,34 @@ async function onUploadChange(ev: Event) {
   const input = ev.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
+  uploading.value = true
+  uploadPercent.value = 0
+  uploadPhase.value = 'uploading'
+  uploadFileName.value = file.name
   try {
-    await sftpApi.upload(props.hostId, currentPath.value, file)
+    await sftpApi.uploadFile(
+      props.hostId,
+      currentPath.value,
+      file,
+      (percent, phase) => {
+        uploadPercent.value = percent
+        uploadPhase.value = phase
+      },
+      (receivedBytes) => {
+        ElMessage.info(`从 ${formatSize(receivedBytes)} 续传 ${file.name}`)
+      },
+    )
+    uploadPercent.value = 100
+    uploadPhase.value = 'done'
     ElMessage.success('上传成功')
     await load()
   } catch (err: any) {
-    ElMessage.error(err?.response?.data?.detail || '上传失败')
+    ElMessage.error(err?.response?.data?.detail || '上传失败，重新选择同一文件可续传')
   } finally {
+    uploading.value = false
+    uploadPercent.value = 0
+    uploadPhase.value = 'uploading'
+    uploadFileName.value = ''
     input.value = ''
   }
 }
@@ -184,9 +220,22 @@ watch(
         <el-button :disabled="!parentPath" @click="goParent">上级</el-button>
         <el-button :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
         <el-button @click="openMkdir">新建目录</el-button>
-        <el-button type="primary" :icon="Upload" @click="triggerUpload">上传</el-button>
-        <input ref="uploadInput" type="file" class="hidden-input" @change="onUploadChange" />
+        <el-button type="primary" :icon="Upload" :disabled="uploading" @click="triggerUpload">上传</el-button>
+        <input ref="uploadInput" type="file" class="hidden-input" :disabled="uploading" @change="onUploadChange" />
       </div>
+    </div>
+
+    <div v-if="uploading" class="upload-progress">
+      <div class="upload-progress-meta">
+        <span class="upload-progress-name">{{ uploadStatusLabel }}</span>
+        <span class="upload-progress-percent">{{ uploadPercentLabel }}</span>
+      </div>
+      <el-progress
+        :percentage="uploadPercent"
+        :stroke-width="10"
+        :show-text="false"
+        :indeterminate="uploadPhase === 'processing'"
+      />
     </div>
 
     <div class="table-wrap">
@@ -260,5 +309,30 @@ watch(
 .table-wrap :deep(.el-table) { height: 100%; }
 .file-name { display: inline-flex; align-items: center; gap: 6px; }
 .hidden-input { display: none; }
+.upload-progress {
+  flex-shrink: 0;
+  padding: 10px 12px;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: 6px;
+}
+.upload-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: #0369a1;
+}
+.upload-progress-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.upload-progress-percent {
+  flex-shrink: 0;
+  font-weight: 600;
+}
 .editor-area :deep(textarea) { font-family: Consolas, monospace; }
 </style>

@@ -21,6 +21,7 @@ from app.services.build_runner_service import (
 )
 from app.services.registry_service import RegistryServiceError, registry_service
 from app.services.pipeline_run_control import clear_run_cancelled, is_run_cancelled
+from app.services.pipeline_artifact_service import finalize_docker_run, finalize_git_run
 from app.services.ssh_tunnel import run_remote_command
 
 PipelineCallback = Callable[[str, dict], None]
@@ -197,6 +198,7 @@ class PipelineService:
             run.status = "success"
             run.current_step = "start"
             run.finished_at = datetime.now(timezone.utc)
+            finalize_docker_run(run, image)
             db.commit()
             self._append_log(
                 db,
@@ -227,7 +229,7 @@ class PipelineService:
         ref = (run.image_tag or "").strip()
         ref_type = (run.git_ref_type or "branch").strip().lower()
         publish_target = _publish_target(env)
-        auth_repo_url = resolve_authenticated_repo_url(db, repo_url, getattr(env, "git_credential_id", None))
+        auth_repo_url = resolve_authenticated_repo_url(db, repo_url, getattr(env, "git_registry_id", None))
         safe_repo_url = mask_repo_url(auth_repo_url)
 
         if not repo_url:
@@ -290,7 +292,7 @@ class PipelineService:
             plat = detect_platform()
             self._append_log_line(db, run, f"Running on workspace: {local_workdir}", on_event)
             self._append_log_line(db, run, f"Building on {plat['os']} / {plat['arch']}", on_event)
-            if getattr(env, "git_credential_id", None):
+            if getattr(env, "git_registry_id", None):
                 self._append_log_line(db, run, f"Git repository: {safe_repo_url} (credential attached)", on_event)
             if env.registry_id and env_vars.get("REGISTRY_HOST"):
                 self._append_log_line(db, run, f"Registry: {env_vars['REGISTRY_HOST']}", on_event)
@@ -386,6 +388,7 @@ class PipelineService:
             run.status = "success"
             run.current_step = sections[-1][0]
             run.finished_at = datetime.now(timezone.utc)
+            finalize_git_run(db, run, env, local_workdir, merged_env)
             db.commit()
             clear_run_cancelled(run.id)
             self._append_log(db, run, f"Git 任务完成 · Build #{build_number}", on_event)

@@ -1,53 +1,25 @@
 """权限定义与导航分组同步。"""
 
+from app.config.permission_catalog import PERMISSIONS
 from app.core.config import settings
 from app.core.security import get_password_hash
 from app.models import Permission, Project, ProjectMember, Role, RolePermission, User, UserRole
 
-# (code, 显示名称, 导航模块 key — 与左侧菜单一致)
-DEFAULT_PERMISSIONS = [
-    ("dashboard:view", "查看总览", "dashboard"),
-    ("cmdb:view", "查看资产目录", "cmdb"),
-    ("cmdb:manage", "管理资产目录", "cmdb"),
-    ("credential:view", "查看凭证管理", "secrets"),
-    ("credential:manage", "管理凭证管理", "secrets"),
-    ("registry:view", "查看仓库密钥", "secrets"),
-    ("registry:manage", "管理仓库密钥", "secrets"),
-    ("app:view", "查看应用与任务", "projects"),
-    ("app:manage", "管理应用与任务", "projects"),
-    ("pipeline:view", "查看发布流水线", "projects"),
-    ("pipeline:deploy", "执行发布", "projects"),
-    ("pipeline:approve", "审批发布", "projects"),
-    ("job:view", "查看批量作业", "ops"),
-    ("job:execute", "执行批量作业", "ops"),
-    ("terminal:connect", "连接 Web 终端", "ops"),
-    ("security:view", "查看安全审计", "security"),
-    ("security:manage", "管理安全审计", "security"),
-    ("user:view", "查看用户管理", "system"),
-    ("user:manage", "管理用户管理", "system"),
-    ("role:view", "查看角色权限", "system"),
-    ("role:manage", "管理角色权限", "system"),
-    ("settings:view", "查看全局配置（含项目）", "system"),
-    ("settings:manage", "管理全局配置（含项目）", "system"),
-    ("asset_grant:view", "查看资产授权", "system"),
-    ("asset_grant:manage", "管理资产授权", "system"),
-    ("audit:view", "查看审计日志", "system"),
-]
-
-PERMISSION_META: dict[str, tuple[str, str]] = {
-    code: (name, module) for code, name, module in DEFAULT_PERMISSIONS
+PERMISSION_META: dict[str, tuple[str, str, str]] = {
+    p.code: (p.name, p.module, p.description) for p in PERMISSIONS
 }
 
 
 def sync_permission_catalog(db) -> None:
-    """同步权限名称与模块分组（与左侧导航一致）。"""
-    for code, (name, module) in PERMISSION_META.items():
+    """同步权限名称、模块与说明（与左侧导航一致）。"""
+    for code, (name, module, description) in PERMISSION_META.items():
         perm = db.query(Permission).filter(Permission.code == code).first()
         if perm:
             perm.name = name
             perm.module = module
+            perm.description = description or None
         else:
-            db.add(Permission(code=code, name=name, module=module))
+            db.add(Permission(code=code, name=name, module=module, description=description or None))
 
 
 def purge_obsolete_permissions(db) -> int:

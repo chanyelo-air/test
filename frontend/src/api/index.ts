@@ -1,4 +1,5 @@
 import api from './http'
+import type { PermissionNavGroup } from '@/config/permissionNavGroups'
 
 export interface SecretCopyItem {
   project_id: number
@@ -50,8 +51,8 @@ export interface AppEnv {
   registry_name?: string | null
   image_repo?: string
   git_repo_url?: string | null
-  git_credential_id?: number | null
-  git_credential_name?: string | null
+  git_registry_id?: number | null
+  git_registry_name?: string | null
   git_workdir?: string | null
   git_ref_mode?: 'tag' | 'branch' | 'both'
   git_ref_filter?: string | null
@@ -99,6 +100,10 @@ export interface PipelineRun {
   build_id?: string | null
   publish_target?: 'local' | 'remote' | null
   artifact_type?: 'binary' | 'docker' | null
+  git_commit_sha?: string | null
+  resolved_image_ref?: string | null
+  artifact_path?: string | null
+  rollback_source_run_id?: number | null
   status: string
   current_step?: string
   created_at: string
@@ -115,6 +120,21 @@ export interface PipelineRun {
   elapsed_seconds?: number
 }
 
+export interface PipelineArtifactVersion {
+  run_id: number
+  build_number?: number | null
+  image_tag: string
+  deploy_type?: 'docker' | 'git'
+  git_ref_type?: 'tag' | 'branch' | null
+  git_commit_sha?: string | null
+  resolved_image_ref?: string | null
+  artifact_type?: 'binary' | 'docker' | null
+  artifact_path?: string | null
+  created_at: string
+  triggered_by_username?: string | null
+  is_latest_success?: boolean
+}
+
 export const authApi = {
   fetchCsrf: () => api.get<{ csrf_token: string }>('/auth/csrf'),
   login: (data: LoginPayload) => api.post('/auth/login', data),
@@ -127,6 +147,10 @@ export const authApi = {
 export interface DashboardStats {
   project_count: number
   host_count: number
+  host_online_count: number
+  host_offline_count: number
+  host_unknown_count: number
+  host_online_rate: number | null
   app_count: number
   credential_count: number
   pipeline_running: number
@@ -192,6 +216,16 @@ export const cmdbApi = {
   moveHosts: (data: { host_ids: number[]; target_node_id: number }) =>
     api.post('/cmdb/hosts/move', data),
   deleteHost: (hostId: number) => api.delete(`/cmdb/hosts/${hostId}`),
+  probeHosts: (data?: { host_ids?: number[] }) =>
+    api.post<{ total: number; online: number; offline: number; results: Array<{
+      host_id: number
+      host_name: string
+      is_alive: boolean
+      probe_method: string
+      error?: string | null
+      last_probed_at?: string | null
+    }> }>('/cmdb/hosts/probe', data || {}),
+  probeHost: (hostId: number) => api.post(`/cmdb/hosts/${hostId}/probe`),
   credentials: () => api.get('/cmdb/credentials'),
   createCredential: (data: object) => api.post('/cmdb/credentials', data),
   updateCredential: (credId: number, data: object) => api.put(`/cmdb/credentials/${credId}`, data),
@@ -230,6 +264,44 @@ export const cmdbApi = {
   createAssetGrant: (data: object) => api.post<AssetGrant>('/cmdb/asset-grants', data),
   createAssetGrantsBatch: (data: object) => api.post<AssetGrant[]>('/cmdb/asset-grants/batch', data),
   deleteAssetGrant: (id: number) => api.delete<{ message: string }>(`/cmdb/asset-grants/${id}`),
+}
+
+export interface AccessRequest {
+  id: number
+  applicant_id: number
+  applicant_name?: string | null
+  applicant_display_name?: string | null
+  project_id: number
+  project_name?: string | null
+  reason: string
+  status: 'pending' | 'approved' | 'rejected' | 'cancelled'
+  target_host_ids: number[]
+  target_app_ids: number[]
+  target_host_labels: string[]
+  target_app_labels: string[]
+  allow_actions: string[]
+  approver_id?: number | null
+  approver_name?: string | null
+  approve_comment?: string | null
+  grant_ids: number[]
+  created_at: string
+  updated_at: string
+  resolved_at?: string | null
+}
+
+export const accessRequestApi = {
+  list: (scope: 'mine' | 'pending' | 'all' = 'mine') =>
+    api.get<AccessRequest[]>(`/access-requests?scope=${scope}`),
+  projects: () => api.get<AssetGrantProject[]>('/access-requests/projects'),
+  resources: (projectId: number) =>
+    api.get<AssetGrantResources>(`/access-requests/resources?project_id=${projectId}`),
+  hostActions: () => api.get<{ host: AssetGrantAction[] }>('/access-requests/actions'),
+  create: (data: object) => api.post<AccessRequest>('/access-requests', data),
+  approve: (id: number, data: { comment?: string }) =>
+    api.post<AccessRequest>(`/access-requests/${id}/approve`, data),
+  reject: (id: number, data: { comment?: string }) =>
+    api.post<AccessRequest>(`/access-requests/${id}/reject`, data),
+  cancel: (id: number) => api.post<AccessRequest>(`/access-requests/${id}/cancel`),
 }
 
 export interface CmdbSyncResult {
@@ -300,6 +372,7 @@ export interface RbacPermission {
   code: string
   name: string
   module: string
+  description?: string
 }
 
 export interface AssetGrant {
@@ -359,7 +432,9 @@ export const rbacApi = {
   roles: () => api.get<RbacRole[]>('/rbac/roles'),
   createRole: (data: object) => api.post<RbacRole>('/rbac/roles', data),
   updateRole: (id: number, data: object) => api.put<RbacRole>(`/rbac/roles/${id}`, data),
+  deleteRole: (id: number) => api.delete<{ message: string }>(`/rbac/roles/${id}`),
   permissions: () => api.get<RbacPermission[]>('/rbac/permissions'),
+  permissionNavGroups: () => api.get<PermissionNavGroup[]>('/rbac/permission-nav-groups'),
 }
 
 export interface AuditLog {
@@ -397,7 +472,7 @@ export const registryApi = {
 export interface ImageRegistry {
   id: number
   name: string
-  provider: 'harbor' | 'aliyun' | 'tencent'
+  provider: 'harbor' | 'aliyun' | 'tencent' | 'git'
   registry_url: string
   namespace?: string
   username?: string
@@ -499,6 +574,16 @@ export const pipelineApi = {
     api.post<PipelineRun>('/pipeline/trigger', data, { params: { project_id: projectId }, timeout: 30000 }),
   rollback: (projectId: number, runId: number) =>
     api.post<PipelineRun>(`/pipeline/runs/${runId}/rollback`, null, { params: { project_id: projectId } }),
+  artifactVersions: (projectId: number, appEnvId: number) =>
+    api.get<PipelineArtifactVersion[]>('/pipeline/artifact-versions', {
+      params: { project_id: projectId, app_env_id: appEnvId },
+    }),
+  rollbackToVersion: (projectId: number, appEnvId: number, targetRunId: number) =>
+    api.post<PipelineRun>(
+      '/pipeline/rollback-to-version',
+      { app_env_id: appEnvId, target_run_id: targetRunId },
+      { params: { project_id: projectId }, timeout: 30000 },
+    ),
   cancel: (projectId: number, runId: number) =>
     api.post<PipelineRun>(`/pipeline/runs/${runId}/cancel`, null, { params: { project_id: projectId } }),
   approve: (projectId: number, runId: number, data: { verification_code: string; comment?: string }) =>
@@ -552,6 +637,34 @@ export interface JobTemplate {
   updated_at: string
 }
 
+export interface JobMarketplaceCategory {
+  key: string
+  label: string
+}
+
+export interface JobMarketplaceCategoryAdmin extends JobMarketplaceCategory {
+  id: number
+  sort_order: number
+  is_active: boolean
+}
+
+export interface JobMarketplaceTemplate {
+  key: string
+  name: string
+  category: string
+  category_label: string
+  description: string
+  script: string
+  timeout_seconds: number
+  tags: string[]
+}
+
+export interface JobMarketplaceTemplateAdmin extends JobMarketplaceTemplate {
+  id: number
+  sort_order: number
+  is_active: boolean
+}
+
 export interface JobHostResult {
   id: number
   host_id: number
@@ -569,6 +682,7 @@ export interface JobRun {
   name: string
   script: string
   template_id?: number
+  schedule_id?: number
   host_ids: number[]
   timeout_seconds: number
   status: string
@@ -578,15 +692,69 @@ export interface JobRun {
   results?: JobHostResult[]
 }
 
+export interface JobSchedule {
+  id: number
+  name: string
+  description?: string
+  template_id?: number
+  script: string
+  host_ids: number[]
+  timeout_seconds: number
+  cron_expression: string
+  timezone: string
+  is_enabled: boolean
+  created_by: number
+  last_run_at?: string
+  last_run_status?: string
+  last_job_run_id?: number
+  next_run_at?: string
+  created_at: string
+  updated_at: string
+}
+
+export const CRON_PRESETS = [
+  { label: '每小时整点', value: '0 * * * *' },
+  { label: '每天 02:00', value: '0 2 * * *' },
+  { label: '每周一 02:00', value: '0 2 * * 1' },
+  { label: '每月 1 日 02:00', value: '0 2 1 * *' },
+] as const
+
 export const jobsApi = {
   hosts: () => api.get<JobHost[]>('/jobs/hosts'),
   templates: () => api.get<JobTemplate[]>('/jobs/templates'),
   createTemplate: (data: object) => api.post<JobTemplate>('/jobs/templates', data),
   updateTemplate: (id: number, data: object) => api.put<JobTemplate>(`/jobs/templates/${id}`, data),
   deleteTemplate: (id: number) => api.delete(`/jobs/templates/${id}`),
+  marketplaceCategories: () => api.get<JobMarketplaceCategory[]>('/jobs/template-marketplace/categories'),
+  marketplaceTemplates: (params?: { category?: string; q?: string }) =>
+    api.get<JobMarketplaceTemplate[]>('/jobs/template-marketplace', { params }),
+  importMarketplaceTemplate: (key: string) =>
+    api.post<JobTemplate>(`/jobs/template-marketplace/${key}/import`),
+  adminMarketplaceCategories: () =>
+    api.get<JobMarketplaceCategoryAdmin[]>('/jobs/template-marketplace/admin/categories'),
+  createMarketplaceCategory: (data: object) =>
+    api.post<JobMarketplaceCategoryAdmin>('/jobs/template-marketplace/admin/categories', data),
+  updateMarketplaceCategory: (id: number, data: object) =>
+    api.put<JobMarketplaceCategoryAdmin>(`/jobs/template-marketplace/admin/categories/${id}`, data),
+  deleteMarketplaceCategory: (id: number) =>
+    api.delete(`/jobs/template-marketplace/admin/categories/${id}`),
+  adminMarketplaceTemplates: () =>
+    api.get<JobMarketplaceTemplateAdmin[]>('/jobs/template-marketplace/admin/templates'),
+  createMarketplaceTemplate: (data: object) =>
+    api.post<JobMarketplaceTemplateAdmin>('/jobs/template-marketplace/admin/templates', data),
+  updateMarketplaceTemplate: (id: number, data: object) =>
+    api.put<JobMarketplaceTemplateAdmin>(`/jobs/template-marketplace/admin/templates/${id}`, data),
+  deleteMarketplaceTemplate: (id: number) =>
+    api.delete(`/jobs/template-marketplace/admin/templates/${id}`),
   runs: () => api.get<JobRun[]>('/jobs/runs'),
+  scheduleRuns: () => api.get<JobRun[]>('/jobs/schedules/runs'),
   getRun: (id: number) => api.get<JobRun>(`/jobs/runs/${id}`),
   trigger: (data: object) => api.post<JobRun>('/jobs/runs', data),
+  schedules: () => api.get<JobSchedule[]>('/jobs/schedules'),
+  createSchedule: (data: object) => api.post<JobSchedule>('/jobs/schedules', data),
+  updateSchedule: (id: number, data: object) => api.put<JobSchedule>(`/jobs/schedules/${id}`, data),
+  deleteSchedule: (id: number) => api.delete(`/jobs/schedules/${id}`),
+  runScheduleNow: (id: number) => api.post<JobRun>(`/jobs/schedules/${id}/run-now`),
 }
 
 export interface SftpEntry {
@@ -601,6 +769,20 @@ export interface SftpListResult {
   path: string
   parent?: string
   entries: SftpEntry[]
+}
+
+export interface SftpUploadInitResult {
+  upload_id: string
+  chunk_size: number
+  received_bytes: number
+  total_size: number
+  resumed: boolean
+}
+
+export const SFTP_CHUNKED_THRESHOLD = 5 * 1024 * 1024
+
+function sftpUploadStorageKey(hostId: number, path: string, file: File) {
+  return `sftp-upload:${hostId}:${path}:${file.name}:${file.size}:${file.lastModified}`
 }
 
 export const sftpApi = {
@@ -618,13 +800,98 @@ export const sftpApi = {
     const res = await api.get(`/sftp/${hostId}/download`, { params: { path }, responseType: 'blob' })
     return res.data as Blob
   },
-  upload: (hostId: number, path: string, file: File) => {
+  upload: (
+    hostId: number,
+    path: string,
+    file: File,
+    onProgress?: (percent: number, phase: 'uploading' | 'processing') => void,
+  ) => {
     const form = new FormData()
     form.append('file', file)
     return api.post(`/sftp/${hostId}/upload`, form, {
       params: { path },
       headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 0,
+      onUploadProgress: (ev) => {
+        if (!onProgress || !ev.total) return
+        const ratio = ev.loaded / ev.total
+        // 客户端发完只占一部分；剩余进度留给服务端落盘 + SFTP 写入
+        if (ratio >= 1) {
+          onProgress(90, 'processing')
+        } else {
+          onProgress(Math.round(ratio * 90), 'uploading')
+        }
+      },
     })
+  },
+  initUpload: (
+    hostId: number,
+    path: string,
+    filename: string,
+    totalSize: number,
+    uploadId?: string,
+  ) =>
+    api.post<SftpUploadInitResult>(`/sftp/${hostId}/upload/init`, {
+      path,
+      filename,
+      total_size: totalSize,
+      upload_id: uploadId || undefined,
+    }),
+  uploadChunk: (hostId: number, uploadId: string, offset: number, chunk: Blob) => {
+    const form = new FormData()
+    form.append('chunk', chunk)
+    return api.post<{ upload_id: string; received_bytes: number; total_size: number }>(
+      `/sftp/${hostId}/upload/${uploadId}/chunk`,
+      form,
+      {
+        params: { offset },
+        headers: { 'Content-Type': 'multipart/form-data' },
+        timeout: 0,
+      },
+    )
+  },
+  completeUpload: (hostId: number, uploadId: string) =>
+    api.post<{ message: string }>(`/sftp/${hostId}/upload/${uploadId}/complete`, null, { timeout: 0 }),
+  cancelUpload: (hostId: number, uploadId: string) =>
+    api.delete<{ message: string }>(`/sftp/${hostId}/upload/${uploadId}`),
+  uploadChunked: async (
+    hostId: number,
+    path: string,
+    file: File,
+    onProgress?: (percent: number, phase: 'uploading' | 'processing') => void,
+    onResume?: (receivedBytes: number) => void,
+  ) => {
+    const storageKey = sftpUploadStorageKey(hostId, path, file)
+    const resumeId = localStorage.getItem(storageKey) || undefined
+    const { data: init } = await sftpApi.initUpload(hostId, path, file.name, file.size, resumeId)
+    localStorage.setItem(storageKey, init.upload_id)
+    if (init.resumed && init.received_bytes > 0) {
+      onResume?.(init.received_bytes)
+    }
+    let received = init.received_bytes
+    const chunkSize = init.chunk_size
+    while (received < file.size) {
+      const chunk = file.slice(received, Math.min(received + chunkSize, file.size))
+      const { data: part } = await sftpApi.uploadChunk(hostId, init.upload_id, received, chunk)
+      received = part.received_bytes
+      onProgress?.(Math.round((received / file.size) * 90), 'uploading')
+    }
+    onProgress?.(90, 'processing')
+    const result = await sftpApi.completeUpload(hostId, init.upload_id)
+    localStorage.removeItem(storageKey)
+    return result
+  },
+  uploadFile: async (
+    hostId: number,
+    path: string,
+    file: File,
+    onProgress?: (percent: number, phase: 'uploading' | 'processing') => void,
+    onResume?: (receivedBytes: number) => void,
+  ) => {
+    if (file.size >= SFTP_CHUNKED_THRESHOLD) {
+      return sftpApi.uploadChunked(hostId, path, file, onProgress, onResume)
+    }
+    return sftpApi.upload(hostId, path, file, onProgress)
   },
 }
 

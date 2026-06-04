@@ -146,3 +146,18 @@ def release_pipeline_lock(project_id: int, app_id: int) -> None:
     redis = _get_redis()
     if redis:
         redis.delete(key)
+    with _local_guard:
+        lock = _local_locks.get(key)
+        if lock is not None and lock.locked():
+            lock.release()
+
+
+def claim_once(key: str, *, ttl_seconds: int = 86400) -> bool:
+    """Redis SETNX 去重；无 Redis 时返回 True 由调用方自行去重。"""
+    redis = _get_redis()
+    if not redis:
+        return True
+    try:
+        return bool(redis.set(key, "1", nx=True, ex=ttl_seconds))
+    except Exception:
+        return True

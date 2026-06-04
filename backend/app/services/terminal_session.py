@@ -13,17 +13,30 @@ from app.services.session_cast_recorder import SessionCastRecorder
 from app.services.ssh_host_keys import format_ssh_connect_error
 from app.services.ssh_tunnel import close_ssh_client, open_ssh_client
 from app.services.terminal_guard import check_dangerous_command
+from app.services.terminal_session_registry import touch as touch_session_registry
 
 
 class SpugSSHSession:
     """对齐 Spug SSHConsumer 的 WebSSH 实现。"""
 
-    def __init__(self, websocket, db: Session, host: Host, user_id: int, ip_address: str | None) -> None:
+    def __init__(
+        self,
+        websocket,
+        db: Session,
+        host: Host,
+        user_id: int,
+        ip_address: str | None,
+        *,
+        session_token: str | None = None,
+        idle_seconds: int = 0,
+    ) -> None:
         self.websocket = websocket
         self.db = db
         self.host = host
         self.user_id = user_id
         self.ip_address = ip_address
+        self.session_token = session_token
+        self.idle_seconds = max(0, int(idle_seconds or 0))
         self.loop = asyncio.get_running_loop()
         self.ssh = None
         self.jump_client = None
@@ -70,7 +83,7 @@ class SpugSSHSession:
 
     def _flush_recording(self) -> None:
         if self.cast_recorder:
-            self.cast_recorder.flush()
+            self.cast_recorder.flush(sync=True)
 
     def _start_session_record(self) -> None:
         db = SessionLocal()
@@ -90,7 +103,7 @@ class SpugSSHSession:
 
     def _end_session_record(self, status: str = "closed") -> None:
         if self.cast_recorder:
-            self.cast_recorder.flush()
+            self.cast_recorder.flush(sync=True)
             self.cast_recorder = None
         if not self.session_record_id:
             return
@@ -180,8 +193,8 @@ class SpugSSHSession:
             self._record_output(f"\r\n[blocked] {blocked_rule}\r\n")
             return True
 
-        self._record_input(data)
         self.chan.send(data)
+        self._record_input(data)
         return True
 
     def resize(self, cols: int, rows: int) -> None:
@@ -225,9 +238,32 @@ class SpugSSHSession:
 
         Thread(target=self.loop_read, daemon=True).start()
 
+        last_activity = time.monotonic()
         try:
             while not self.closed:
-                msg = await self.websocket.receive()
+                if self.idle_seconds > 0:
+                    elapsed = time.monotonic() - last_activity
+                    remaining = self.idle_seconds - elapsed
+                    if remaining <= 0:
+                        mins = max(1, self.idle_seconds // 60)
+                        await self.close_with_message(f"会话因 {mins} 分钟无操作已自动断开")
+                        self._audit(
+                            "terminal:idle_timeout",
+                            {"host": self.host.name, "idle_seconds": self.idle_seconds},
+                        )
+                        break
+                    try:
+                        msg = await asyncio.wait_for(self.websocket.receive(), timeout=remaining)
+                    except asyncio.TimeoutError:
+                        mins = max(1, self.idle_seconds // 60)
+                        await self.close_with_message(f"会话因 {mins} 分钟无操作已自动断开")
+                        self._audit(
+                            "terminal:idle_timeout",
+                            {"host": self.host.name, "idle_seconds": self.idle_seconds},
+                        )
+                        break
+                else:
+                    msg = await self.websocket.receive()
                 if msg["type"] == "websocket.disconnect":
                     break
                 text = msg.get("text")
@@ -240,6 +276,8 @@ class SpugSSHSession:
                     continue
                 data = payload.get("data")
                 if data is not None:
+                    last_activity = time.monotonic()
+                    touch_session_registry(self.user_id, self.session_token, self.idle_seconds)
                     if not self.handle_client_data(data):
                         await self.close_with_message("会话已因高危指令被强制断开")
                         break

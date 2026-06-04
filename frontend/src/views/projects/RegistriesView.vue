@@ -28,6 +28,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   harbor: 'Harbor',
   aliyun: '阿里云 ACR',
   tencent: '腾讯云 TCR',
+  git: 'Git 账号密码',
 }
 
 const NAMESPACE_HINTS: Record<string, string> = {
@@ -48,6 +49,7 @@ const form = ref({
 })
 
 const isCloud = computed(() => form.value.provider === 'aliyun' || form.value.provider === 'tencent')
+const isGit = computed(() => form.value.provider === 'git')
 
 async function load() {
   const { data } = await registryApi.list()
@@ -87,12 +89,16 @@ function openDialog(row?: ImageRegistry) {
 }
 
 async function save() {
-  if (!form.value.name.trim() || !form.value.registry_url.trim()) {
-    ElMessage.warning('请填写名称和仓库地址')
+  if (!form.value.name.trim()) {
+    ElMessage.warning('请填写名称')
+    return
+  }
+  if (!isGit.value && !form.value.registry_url.trim()) {
+    ElMessage.warning('请填写仓库地址')
     return
   }
   if (!form.value.username.trim()) {
-    ElMessage.warning('请填写用户名')
+    ElMessage.warning(isGit.value ? '请填写 Git 用户名' : '请填写用户名')
     return
   }
   if (!editing.value && !form.value.password.trim()) {
@@ -186,7 +192,7 @@ onMounted(async () => {
 <template>
   <el-card>
     <div class="page-toolbar">
-      <span class="page-toolbar-hint">接入 Harbor、阿里云 ACR、腾讯云 TCR，供任务配置与发布流水线使用</span>
+      <span class="page-toolbar-hint">接入 Harbor / 云 ACR / Git 账号密码，供任务配置与发布流水线使用</span>
       <el-button v-if="canManage" type="primary" @click="openDialog()">添加仓库</el-button>
     </div>
     <el-table :data="list" stripe>
@@ -196,7 +202,8 @@ onMounted(async () => {
       </el-table-column>
       <el-table-column label="仓库地址" min-width="200">
         <template #default="{ row }">
-          <span class="copyable-cell">
+          <span v-if="row.provider === 'git'">HTTPS Git 仓库</span>
+          <span v-else class="copyable-cell">
             <span>{{ row.registry_url }}</span>
             <CopyTextButton :text="row.registry_url" label="仓库地址" />
           </span>
@@ -211,6 +218,15 @@ onMounted(async () => {
           <span v-else>-</span>
         </template>
       </el-table-column>
+      <el-table-column label="用户名" width="140">
+        <template #default="{ row }">
+          <span v-if="row.username" class="copyable-cell">
+            <span>{{ row.username }}</span>
+            <CopyTextButton :text="row.username" label="用户名" />
+          </span>
+          <span v-else>-</span>
+        </template>
+      </el-table-column>
       <el-table-column label="状态" width="80">
         <template #default="{ row }">
           <el-tag :type="row.is_active ? 'success' : 'info'" size="small">
@@ -220,7 +236,14 @@ onMounted(async () => {
       </el-table-column>
       <el-table-column v-if="canManage" label="操作" width="280" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" :loading="testingId === row.id" @click="test(row)">
+          <el-button
+            v-if="row.provider !== 'git'"
+            link
+            type="primary"
+            size="small"
+            :loading="testingId === row.id"
+            @click="test(row)"
+          >
             测试
           </el-button>
           <el-button link type="primary" size="small" @click="openDialog(row)">编辑</el-button>
@@ -241,9 +264,10 @@ onMounted(async () => {
           <el-radio-button label="harbor">Harbor</el-radio-button>
           <el-radio-button label="aliyun">阿里云</el-radio-button>
           <el-radio-button label="tencent">腾讯云</el-radio-button>
+          <el-radio-button label="git">Git</el-radio-button>
         </el-radio-group>
       </el-form-item>
-      <el-form-item label="仓库地址" required>
+      <el-form-item v-if="!isGit" label="仓库地址" required>
         <div class="input-with-copy">
           <el-input
             v-model="form.registry_url"
@@ -252,39 +276,53 @@ onMounted(async () => {
           <CopyTextButton :text="form.registry_url" label="仓库地址" />
         </div>
       </el-form-item>
-      <el-form-item label="命名空间">
+      <el-form-item v-if="!isGit" label="命名空间">
         <div class="input-with-copy">
           <el-input v-model="form.namespace" :placeholder="NAMESPACE_HINTS[form.provider]" />
           <CopyTextButton v-if="form.namespace" :text="form.namespace" label="命名空间" />
         </div>
       </el-form-item>
-      <el-form-item label="用户名" required>
+      <el-form-item :label="isGit ? 'Git 用户名' : '用户名'" required>
         <div class="input-with-copy">
           <el-input
             v-model="form.username"
-            :placeholder="isCloud ? '控制台获取的镜像仓库登录用户名' : 'Harbor 用户名'"
+            :placeholder="isGit ? 'Git 登录用户名' : isCloud ? '控制台获取的镜像仓库登录用户名' : 'Harbor 用户名'"
           />
           <CopyTextButton :text="form.username" label="用户名" />
         </div>
       </el-form-item>
-      <el-form-item :label="editing ? '密码' : '密码'" :required="!editing">
+      <el-form-item :label="isGit ? 'Git 密码' : '密码'" :required="!editing">
         <div class="input-with-copy">
           <el-input
             v-model="form.password"
             type="password"
             show-password
-            :placeholder="isCloud ? '控制台获取的镜像仓库登录密码，编辑时留空则不修改' : '编辑时留空则不修改'"
+            :placeholder="
+              isGit
+                ? 'Git 登录密码，编辑时留空则不修改'
+                : isCloud
+                  ? '控制台获取的镜像仓库登录密码，编辑时留空则不修改'
+                  : '编辑时留空则不修改'
+            "
           />
-          <CopyTextButton v-if="form.password" :text="form.password" label="密码" />
+          <CopyTextButton v-if="form.password" :text="form.password" :label="isGit ? 'Git 密码' : '密码'" />
         </div>
       </el-form-item>
-      <el-form-item label="校验 SSL">
+      <el-form-item v-if="!isGit" label="校验 SSL">
         <el-switch v-model="form.verify_ssl" />
       </el-form-item>
       <el-form-item label="描述">
         <el-input v-model="form.description" />
       </el-form-item>
     </el-form>
+    <el-alert
+      v-if="isGit"
+      type="info"
+      :closable="false"
+      show-icon
+      style="margin-top: 8px"
+      title="用于 HTTPS 私有 Git 仓库拉取，在「任务配置」的 Git 任务中绑定"
+    />
     <template #footer>
       <el-button @click="dialogVisible = false">取消</el-button>
       <el-button type="primary" @click="save">保存</el-button>
