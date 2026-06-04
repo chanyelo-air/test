@@ -1,6 +1,6 @@
 # OpsPlatform 文档中心
 
-OpsPlatform 是一套面向运维与研发团队的 **DevOps 运维平台**，集成 CMDB、发布流水线、Web 终端、批量作业、安全审计与 RBAC 权限体系。
+OpsPlatform 是一套面向运维与研发团队的 **DevOps 运维平台**，集成 CMDB、发布流水线、Web 终端、批量作业、权限工单、安全审计与 RBAC 权限体系。
 
 ## 文档目录
 
@@ -20,8 +20,12 @@ OpsPlatform 是一套面向运维与研发团队的 **DevOps 运维平台**，�
 
 | 类别 | 说明 |
 |------|------|
-| **安全** | CSRF 双提交 Cookie；WebSocket 仅 Cookie 鉴权（禁止 URL 传 token）；Webhook 仅 HTTPS + 内网 SSRF 拦截；审批验证码 8–12 位字母数字 + 失败限速 |
-| **密钥中心** | 云 AK/SK、Git、仓库密钥支持**复制到其他项目**；SSH 私钥/密码不支持跨项目复制；字段支持剪贴板一键复制 |
+| **工单** | 独立「工单 → 权限工单」菜单；申请主机/应用访问权限，审批通过后自动 upsert 资产授权（`ticket:view/submit/approve`） |
+| **作业** | 定时作业（Cron）、全局模板市场（`job:manage`）；批量作业调度与执行记录 |
+| **安全** | CSRF 双提交 Cookie；WebSocket 仅 Cookie 鉴权；登录失败限速 **Redis 滑动窗口**（无 Redis 时内存兜底）；Webhook HTTPS + SSRF 拦截 |
+| **终端** | 会话录像异步写入 DB（SQL 增量追加 transcript）；Web 终端点击自动聚焦 |
+| **CMDB** | 主机定时探活（全局配置可开关）；任务配置/流水线权限与项目成员范围校验优化 |
+| **密钥中心** | 云 AK/SK、Git、仓库密钥支持**复制到其他项目**；SSH 私钥/密码不支持跨项目复制 |
 | **发布** | 发布审批按**任务环境**配置；Git/镜像 Tag 支持任务级过滤规则 |
 | **运维** | 双层 Nginx 接入、`COOKIE_SECURE`、SQLite 需 `UVICORN_WORKERS=1`、Celery 与 API 进程职责分离 |
 
