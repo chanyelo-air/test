@@ -21,6 +21,31 @@ const requests = ref<AccessRequest[]>([])
 const projects = ref<AssetGrantProject[]>([])
 const resources = ref<AssetGrantResources | null>(null)
 const hostActions = ref<AssetGrantAction[]>([])
+const durationOptions = ref<Array<{ value: string; label: string }>>([])
+
+const FALLBACK_DURATIONS = [
+  { value: '1h', label: '1 小时' },
+  { value: '2h', label: '2 小时' },
+  { value: '4h', label: '4 小时' },
+  { value: '8h', label: '8 小时' },
+  { value: '1d', label: '1 天' },
+  { value: '3d', label: '3 天' },
+  { value: '7d', label: '7 天' },
+  { value: '30d', label: '30 天' },
+  { value: 'permanent', label: '永久' },
+]
+
+const durationSelectOptions = computed(() =>
+  durationOptions.value.length ? durationOptions.value : FALLBACK_DURATIONS,
+)
+
+const approveDialogVisible = ref(false)
+const approveSaving = ref(false)
+const approveTarget = ref<AccessRequest | null>(null)
+const approveForm = ref({
+  duration: '1d',
+  comment: '',
+})
 
 const form = ref({
   project_id: null as number | null,
@@ -79,9 +104,21 @@ async function loadProjects() {
   projects.value = data
 }
 
+function grantExpiryLabel(row: AccessRequest) {
+  if (row.status !== 'approved') return '—'
+  if (row.grant_duration === 'permanent' || !row.grant_expires_at) return '永久'
+  return `至 ${formatTime(row.grant_expires_at)}`
+}
+
 async function loadHostActions() {
   const { data } = await accessRequestApi.hostActions()
   hostActions.value = data.host || []
+}
+
+async function loadDurationOptions() {
+  if (!canApprove.value) return
+  const { data } = await accessRequestApi.durations()
+  durationOptions.value = data
 }
 
 async function loadResources(projectId: number | null) {
@@ -156,15 +193,25 @@ async function submitRequest() {
 }
 
 async function approveRow(row: AccessRequest) {
-  const { value } = await ElMessageBox.prompt('审批意见（可选）', '通过申请', {
-    confirmButtonText: '通过',
-    cancelButtonText: '取消',
-    inputPlaceholder: '审批通过后将为申请人自动写入资产授权',
-  }).catch(() => ({ value: null }))
-  if (value === null) return
-  await accessRequestApi.approve(row.id, { comment: value || undefined })
-  ElMessage.success('已通过，资产授权已生效')
-  await load()
+  approveTarget.value = row
+  approveForm.value = { duration: '1d', comment: '' }
+  approveDialogVisible.value = true
+}
+
+async function confirmApprove() {
+  if (!approveTarget.value) return
+  approveSaving.value = true
+  try {
+    await accessRequestApi.approve(approveTarget.value.id, {
+      duration: approveForm.value.duration,
+      comment: approveForm.value.comment.trim() || undefined,
+    })
+    ElMessage.success('已通过，资产授权已生效')
+    approveDialogVisible.value = false
+    await load()
+  } finally {
+    approveSaving.value = false
+  }
 }
 
 async function rejectRow(row: AccessRequest) {
@@ -199,7 +246,7 @@ watch(
 )
 
 onMounted(async () => {
-  await Promise.all([loadProjects(), loadHostActions(), load()])
+  await Promise.all([loadProjects(), loadHostActions(), loadDurationOptions(), load()])
 })
 </script>
 
@@ -245,6 +292,9 @@ onMounted(async () => {
             <el-tag size="small" :type="statusType[row.status]">{{ statusLabel[row.status] }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="授权期限" width="170">
+          <template #default="{ row }">{{ grantExpiryLabel(row) }}</template>
+        </el-table-column>
         <el-table-column label="提交时间" width="170">
           <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
         </el-table-column>
@@ -275,6 +325,7 @@ onMounted(async () => {
             </template>
             <span v-else-if="row.status === 'approved' && row.grant_ids?.length" class="grant-hint">
               已授权 {{ row.grant_ids.length }} 项
+              <template v-if="row.grant_duration_label"> · {{ row.grant_duration_label }}</template>
             </span>
           </template>
         </el-table-column>
@@ -353,6 +404,42 @@ onMounted(async () => {
       <el-button type="primary" :loading="saving" @click="submitRequest">提交</el-button>
     </template>
   </el-dialog>
+
+  <el-dialog
+    v-model="approveDialogVisible"
+    title="通过申请"
+    width="480px"
+    destroy-on-close
+    @closed="approveTarget = null"
+  >
+    <el-form label-width="96px">
+      <el-form-item label="授权时长" required>
+        <el-select v-model="approveForm.duration" placeholder="选择授权有效期" style="width: 100%">
+          <el-option
+            v-for="opt in durationSelectOptions"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </el-select>
+        <div class="form-hint">到期后对应资产授权自动失效（永久除外）</div>
+      </el-form-item>
+      <el-form-item label="审批意见">
+        <el-input
+          v-model="approveForm.comment"
+          type="textarea"
+          :rows="2"
+          maxlength="200"
+          show-word-limit
+          placeholder="可选"
+        />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="approveDialogVisible = false">取消</el-button>
+      <el-button type="success" :loading="approveSaving" @click="confirmApprove">确认通过</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -363,5 +450,10 @@ onMounted(async () => {
 .grant-hint {
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+.form-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

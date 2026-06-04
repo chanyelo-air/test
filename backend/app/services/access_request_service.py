@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
@@ -18,6 +18,39 @@ from app.models import (
     User,
 )
 from app.services.asset_grants import ACTIONS_BY_TARGET, list_grant_resources
+
+GRANT_DURATIONS: dict[str, tuple[str, timedelta | None]] = {
+    "1h": ("1 小时", timedelta(hours=1)),
+    "2h": ("2 小时", timedelta(hours=2)),
+    "4h": ("4 小时", timedelta(hours=4)),
+    "8h": ("8 小时", timedelta(hours=8)),
+    "1d": ("1 天", timedelta(days=1)),
+    "3d": ("3 天", timedelta(days=3)),
+    "7d": ("7 天", timedelta(days=7)),
+    "30d": ("30 天", timedelta(days=30)),
+    "permanent": ("永久", None),
+}
+
+
+def list_grant_duration_options() -> list[dict]:
+    return [{"value": key, "label": label} for key, (label, _) in GRANT_DURATIONS.items()]
+
+
+def resolve_grant_expires_at(duration: str, *, base: datetime | None = None) -> datetime | None:
+    if duration not in GRANT_DURATIONS:
+        raise ValueError("无效的授权时长")
+    delta = GRANT_DURATIONS[duration][1]
+    if delta is None:
+        return None
+    start = base or datetime.now(timezone.utc)
+    return start + delta
+
+
+def grant_duration_label(duration: str | None) -> str | None:
+    if not duration:
+        return None
+    item = GRANT_DURATIONS.get(duration)
+    return item[0] if item else duration
 
 
 def validate_request_payload(
@@ -74,6 +107,7 @@ def _upsert_user_grants(
     target_host_ids: list[int],
     target_app_ids: list[int],
     allow_actions: list[str],
+    expires_at: datetime | None,
 ) -> list[AssetGrant]:
     """为申请人创建或合并资产授权，避免重复记录。"""
     host_actions = list(dict.fromkeys(allow_actions or []))
@@ -92,6 +126,7 @@ def _upsert_user_grants(
         )
         if grant:
             _merge_grant_actions(grant, host_actions)
+            grant.expires_at = expires_at
             result.append(grant)
         else:
             grant = AssetGrant(
@@ -100,6 +135,7 @@ def _upsert_user_grants(
                 target_type=GrantTargetType.HOST,
                 target_host_id=host_id,
                 allow_actions=host_actions,
+                expires_at=expires_at,
             )
             db.add(grant)
             result.append(grant)
@@ -116,6 +152,7 @@ def _upsert_user_grants(
             .first()
         )
         if grant:
+            grant.expires_at = expires_at
             result.append(grant)
         else:
             grant = AssetGrant(
@@ -124,6 +161,7 @@ def _upsert_user_grants(
                 target_type=GrantTargetType.APP,
                 target_app_id=app_id,
                 allow_actions=["access"],
+                expires_at=expires_at,
             )
             db.add(grant)
             result.append(grant)
@@ -176,19 +214,24 @@ def approve_access_request(
     req: AccessRequest,
     approver: User,
     comment: str | None = None,
+    duration: str = "1d",
 ) -> AccessRequest:
     if req.status != AccessRequestStatus.PENDING:
         raise ValueError("工单已处理，无法审批")
+    expires_at = resolve_grant_expires_at(duration)
     grants = _upsert_user_grants(
         db,
         user_id=req.applicant_id,
         target_host_ids=req.target_host_ids or [],
         target_app_ids=req.target_app_ids or [],
         allow_actions=req.allow_actions or [],
+        expires_at=expires_at,
     )
     req.status = AccessRequestStatus.APPROVED
     req.approver_id = approver.id
     req.approve_comment = (comment or "").strip() or None
+    req.grant_duration = duration
+    req.grant_expires_at = expires_at
     req.grant_ids = [g.id for g in grants]
     req.resolved_at = datetime.now(timezone.utc)
     db.commit()
@@ -262,6 +305,9 @@ def enrich_access_request(db: Session, req: AccessRequest) -> dict:
         "approver_id": req.approver_id,
         "approver_name": approver.username if approver else None,
         "approve_comment": req.approve_comment,
+        "grant_duration": req.grant_duration,
+        "grant_duration_label": grant_duration_label(req.grant_duration),
+        "grant_expires_at": req.grant_expires_at,
         "grant_ids": req.grant_ids or [],
         "created_at": req.created_at,
         "updated_at": req.updated_at,

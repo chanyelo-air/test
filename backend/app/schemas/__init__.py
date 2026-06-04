@@ -137,6 +137,13 @@ class CmdbNodeOut(BaseModel):
     children: list["CmdbNodeOut"] = []
 
 
+class CmdbNodeOptionOut(BaseModel):
+    id: int
+    project_id: int
+    project_name: str
+    label: str
+
+
 class CredentialCreate(BaseModel):
     name: str
     cred_type: str
@@ -275,6 +282,7 @@ class AssetGrantOut(BaseModel):
     target_label: str = ""
     project_id: int | None = None
     project_name: str | None = None
+    expires_at: datetime | None = None
 
 
 class AssetGrantResourcesOut(BaseModel):
@@ -294,6 +302,16 @@ class AccessRequestCreate(BaseModel):
 
 class AccessRequestDecision(BaseModel):
     comment: str | None = None
+    duration: str = Field(
+        default="1d",
+        pattern=r"^(1h|2h|4h|8h|1d|3d|7d|30d|permanent)$",
+        description="授权有效期：1h/2h/4h/8h/1d/3d/7d/30d/permanent",
+    )
+
+
+class AccessRequestDurationOption(BaseModel):
+    value: str
+    label: str
 
 
 class AccessRequestOut(BaseModel):
@@ -313,6 +331,9 @@ class AccessRequestOut(BaseModel):
     approver_id: int | None = None
     approver_name: str | None = None
     approve_comment: str | None = None
+    grant_duration: str | None = None
+    grant_duration_label: str | None = None
+    grant_expires_at: datetime | None = None
     grant_ids: list[int] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime

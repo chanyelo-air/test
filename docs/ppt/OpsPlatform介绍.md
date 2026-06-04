@@ -172,9 +172,9 @@ docker run -d --name myapp -p 8080:8080 myapp:{image_tag}
 ## 10b. 权限工单
 
 - 用户自助申请主机 / 应用访问权限
-- 审批人通过后 **自动写入资产授权**
+- 审批人选择 **授权时长**（1h～30d 或永久）后自动写入资产授权
+- 临时授权到期自动回收，无需手工删除
 - 权限码：`ticket:view` / `submit` / `approve`
-- 与 RBAC、项目成员模型互补
 
 ---
 
@@ -268,7 +268,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 - [x] 云同步规则与定时同步
 - [x] 流水线取消 + 编译容器自动清理
-- [x] 权限工单与自动资产授权
+- [x] 权限工单与自动资产授权（含临时授权时长）
 - [x] 定时作业 + 模板市场
 - [ ] K8s Helm Chart 部署
 - [ ] 多租户增强

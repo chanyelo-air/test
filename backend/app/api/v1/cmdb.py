@@ -12,6 +12,7 @@ from app.models import AppEnv, CmdbNode, Credential, CredentialType, Host, HostT
 from app.schemas import (
     CmdbImportResult,
     CmdbNodeCreate,
+    CmdbNodeOptionOut,
     CmdbNodeOut,
     CmdbNodeUpdate,
     CredentialCreate,
@@ -39,7 +40,7 @@ from app.services.cmdb_service import (
     validate_cloud_aksk_secret,
 )
 from app.services.host_probe_service import HOST_PROBE_METHOD, probe_host, probe_hosts, probe_timeout_seconds
-from app.services.project_scope import get_project_host, get_project_node
+from app.services.project_scope import get_project_host, get_project_node, list_cmdb_node_options
 from app.services.ssh_key import load_private_key, validate_private_key
 
 router = APIRouter(prefix="/cmdb", tags=["CMDB"])
@@ -103,6 +104,16 @@ def get_node_tree(
 ):
     nodes = auth_engine.accessible_cmdb_nodes(db, user, project_id)
     return _build_tree(nodes)
+
+
+@router.get("/nodes/options", response_model=list[CmdbNodeOptionOut])
+def list_node_options(
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+    _: object = Depends(require_any_permission("settings:manage", "cmdb:manage")),
+):
+    """全局 CMDB 分组选项（云同步等全局配置可选任意项目下的目录）。"""
+    return list_cmdb_node_options(db, user)
 
 
 @router.get("/hosts", response_model=list[HostListOut])

@@ -206,6 +206,7 @@ export const projectApi = {
 
 export const cmdbApi = {
   tree: () => api.get('/cmdb/nodes/tree'),
+  nodeOptions: () => api.get<CmdbNodeOption[]>('/cmdb/nodes/options'),
   allHosts: () => api.get('/cmdb/hosts'),
   createNode: (data: object) => api.post('/cmdb/nodes', data),
   updateNode: (nodeId: number, data: object) => api.put(`/cmdb/nodes/${nodeId}`, data),
@@ -283,6 +284,9 @@ export interface AccessRequest {
   approver_id?: number | null
   approver_name?: string | null
   approve_comment?: string | null
+  grant_duration?: string | null
+  grant_duration_label?: string | null
+  grant_expires_at?: string | null
   grant_ids: number[]
   created_at: string
   updated_at: string
@@ -296,8 +300,9 @@ export const accessRequestApi = {
   resources: (projectId: number) =>
     api.get<AssetGrantResources>(`/access-requests/resources?project_id=${projectId}`),
   hostActions: () => api.get<{ host: AssetGrantAction[] }>('/access-requests/actions'),
+  durations: () => api.get<Array<{ value: string; label: string }>>('/access-requests/durations'),
   create: (data: object) => api.post<AccessRequest>('/access-requests', data),
-  approve: (id: number, data: { comment?: string }) =>
+  approve: (id: number, data: { comment?: string; duration?: string }) =>
     api.post<AccessRequest>(`/access-requests/${id}/approve`, data),
   reject: (id: number, data: { comment?: string }) =>
     api.post<AccessRequest>(`/access-requests/${id}/reject`, data),
@@ -309,6 +314,13 @@ export interface CmdbSyncResult {
   updated: number
   total_fetched: number
   errors: string[]
+}
+
+export interface CmdbNodeOption {
+  id: number
+  project_id: number
+  project_name: string
+  label: string
 }
 
 export interface CloudSyncRule {

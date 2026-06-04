@@ -10,6 +10,7 @@ from app.models import AccessRequest, AccessRequestStatus, User
 from app.schemas import (
     AccessRequestCreate,
     AccessRequestDecision,
+    AccessRequestDurationOption,
     AccessRequestOut,
     AssetGrantResourcesOut,
     ProjectOut,
@@ -20,6 +21,7 @@ from app.services.access_request_service import (
     create_access_request,
     enrich_access_request,
     get_request_resources,
+    list_grant_duration_options,
     list_request_projects,
     reject_access_request,
 )
@@ -66,6 +68,14 @@ def list_host_actions(user: User = Depends(get_current_user)):
     if "*" not in perms and "ticket:submit" not in perms:
         raise HTTPException(status_code=403, detail="无权限")
     return {"host": ACTIONS_BY_TARGET["host"]}
+
+
+@router.get("/durations", response_model=list[AccessRequestDurationOption])
+def list_durations(user: User = Depends(get_current_user)):
+    perms = get_user_permissions(user)
+    if "*" not in perms and "ticket:approve" not in perms:
+        raise HTTPException(status_code=403, detail="无权限")
+    return list_grant_duration_options()
 
 
 @router.get("", response_model=list[AccessRequestOut])
@@ -123,7 +133,13 @@ def approve_request(
     if not req:
         raise HTTPException(status_code=404, detail="工单不存在")
     try:
-        req = approve_access_request(db, req=req, approver=user, comment=body.comment)
+        req = approve_access_request(
+            db,
+            req=req,
+            approver=user,
+            comment=body.comment,
+            duration=body.duration,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return AccessRequestOut(**enrich_access_request(db, req))

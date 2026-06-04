@@ -269,6 +269,7 @@ class AssetGrant(Base):
         ForeignKey("job_templates.id", ondelete="CASCADE"), nullable=True
     )
     allow_actions: Mapped[list] = mapped_column(JSON, default=list)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -287,6 +288,8 @@ class AccessRequest(Base):
     allow_actions: Mapped[list] = mapped_column(JSON, default=list)
     approver_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     approve_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    grant_duration: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    grant_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     grant_ids: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_project_id
 from app.core.database import get_db
 from app.middleware.permissions import require_permission
-from app.models import CloudSyncMode, CloudSyncRule, Credential, CmdbNode
+from app.models import CloudSyncMode, CloudSyncRule, Credential
 from app.schemas import (
     CloudRegionsOut,
     CloudSyncRequest,
@@ -17,14 +17,13 @@ from app.schemas import (
     MessageOut,
 )
 from app.services.cmdb_service import ALIYUN_REGIONS, TENCENT_REGIONS, CmdbServiceError, execute_cloud_sync_rule, sync_cloud_hosts
-from app.services.project_scope import get_project_node
+from app.services.project_scope import build_cmdb_node_label, get_node_or_404, get_project_node
 
 router = APIRouter(prefix="/cmdb", tags=["CMDB"])
 
 
 def _rule_out(db: Session, rule: CloudSyncRule) -> CloudSyncRuleOut:
     cred = db.query(Credential).filter(Credential.id == rule.credential_id).first()
-    node = db.query(CmdbNode).filter(CmdbNode.id == rule.node_id).first()
     return CloudSyncRuleOut(
         id=rule.id,
         project_id=rule.project_id,
@@ -34,7 +33,7 @@ def _rule_out(db: Session, rule: CloudSyncRule) -> CloudSyncRuleOut:
         credential_name=cred.name if cred else None,
         region=rule.region,
         node_id=rule.node_id,
-        node_name=node.name if node else None,
+        node_name=build_cmdb_node_label(db, rule.node_id),
         sync_mode=rule.sync_mode.value if hasattr(rule.sync_mode, "value") else str(rule.sync_mode),
         is_enabled=rule.is_enabled,
         last_sync_at=rule.last_sync_at,
@@ -53,7 +52,7 @@ def _validate_rule_refs(
     node_id: int,
     provider: str,
 ) -> None:
-    get_project_node(db, project_id, node_id)
+    get_node_or_404(db, node_id)
     cred = db.query(Credential).filter(
         Credential.id == credential_id,
         Credential.project_id == project_id,

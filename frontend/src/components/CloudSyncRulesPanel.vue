@@ -58,24 +58,13 @@ const ruleRegionOptions = computed(() =>
   ruleForm.value.provider === 'aliyun' ? cloudRegions.value.aliyun : cloudRegions.value.tencent,
 )
 
-function flattenNodes(nodes: any[], prefix = '') {
-  const result: { id: number; label: string }[] = []
-  for (const n of nodes) {
-    const label = prefix ? `${prefix} / ${n.name}` : n.name
-    result.push({ id: n.id, label })
-    if (n.children?.length) result.push(...flattenNodes(n.children, label))
-  }
-  return result
-}
-
 async function loadResources() {
-  if (!projectStore.currentProjectId) return
-  const [treeRes, credRes, regionRes] = await Promise.all([
-    cmdbApi.tree(),
-    cmdbApi.credentials(),
+  const [nodeRes, credRes, regionRes] = await Promise.all([
+    cmdbApi.nodeOptions(),
+    projectStore.currentProjectId ? cmdbApi.credentials() : Promise.resolve({ data: [] as any[] }),
     cmdbApi.cloudRegions(),
   ])
-  treeNodes.value = flattenNodes(treeRes.data || [])
+  treeNodes.value = (nodeRes.data || []).map((n) => ({ id: n.id, label: n.label }))
   credentials.value = credRes.data || []
   cloudRegions.value = regionRes.data
 }
@@ -103,7 +92,7 @@ async function reload() {
 
 function openRuleDialog(rule?: CloudSyncRule) {
   if (!treeNodes.value.length) {
-    ElMessage.warning('请先在 CMDB 中创建资产分组')
+    ElMessage.warning('暂无可用 CMDB 分组，请先在各项目资产目录中创建')
     return
   }
   if (rule) {
@@ -219,7 +208,7 @@ onMounted(() => {
       <div>
         <h4 class="panel-title">同步规则</h4>
         <p class="panel-desc">
-          按当前项目（顶栏所选）配置云主机同步。「手动」规则需点击「立即同步」；「自动」规则按上方间隔定时执行。
+          同步规则按顶栏所选项目保存（云凭证取自该项目）。目标分组可选<strong>全部项目</strong>下的 CMDB 目录，同步主机写入对应分组。
         </p>
       </div>
       <el-button v-if="canManage" type="primary" :disabled="!projectStore.currentProjectId" @click="openRuleDialog()">
@@ -294,7 +283,12 @@ onMounted(() => {
           <el-switch v-model="ruleForm.is_enabled" />
         </el-form-item>
         <el-form-item label="目标分组" required>
-          <el-select v-model="ruleForm.node_id" placeholder="选择同步到哪个分组" style="width: 100%">
+          <el-select
+            v-model="ruleForm.node_id"
+            filterable
+            placeholder="选择同步到哪个分组（可搜索项目名/目录名）"
+            style="width: 100%"
+          >
             <el-option v-for="n in treeNodes" :key="n.id" :label="n.label" :value="n.id" />
           </el-select>
         </el-form-item>

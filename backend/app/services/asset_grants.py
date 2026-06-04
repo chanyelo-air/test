@@ -255,6 +255,7 @@ def enrich_grant(db: Session, grant: AssetGrant) -> dict:
         "target_label": "",
         "project_id": None,
         "project_name": None,
+        "expires_at": grant.expires_at,
     }
     if grant.target_type == GrantTargetType.PROJECT and grant.target_project_id:
         project = db.query(Project).filter(Project.id == grant.target_project_id).first()
@@ -348,14 +349,25 @@ def list_grant_resources(db: Session, project_id: int) -> dict:
 
 
 def load_grants_for_user(db: Session, user) -> list[AssetGrant]:
+    from datetime import datetime, timezone
+
+    from sqlalchemy import or_
+
     from app.models import GranteeType
 
+    now = datetime.now(timezone.utc)
     grantees: list[tuple[GranteeType, int]] = [(GranteeType.USER, user.id)]
     for role in user.roles:
         grantees.append((GranteeType.ROLE, role.id))
     result: list[AssetGrant] = []
     for gt, gid in grantees:
         result.extend(
-            db.query(AssetGrant).filter(AssetGrant.grantee_type == gt, AssetGrant.grantee_id == gid).all()
+            db.query(AssetGrant)
+            .filter(
+                AssetGrant.grantee_type == gt,
+                AssetGrant.grantee_id == gid,
+                or_(AssetGrant.expires_at.is_(None), AssetGrant.expires_at > now),
+            )
+            .all()
         )
     return result

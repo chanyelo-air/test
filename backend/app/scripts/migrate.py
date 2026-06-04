@@ -298,6 +298,19 @@ def run_light_migrations() -> None:
             if col_name not in columns:
                 with engine.begin() as conn:
                     conn.execute(text(f"ALTER TABLE asset_grants ADD COLUMN {col_name} {col_type}"))
+        if "expires_at" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE asset_grants ADD COLUMN expires_at DATETIME"))
+
+    if inspector.has_table("access_requests"):
+        ar_columns = {col["name"] for col in inspector.get_columns("access_requests")}
+        for col_name, col_type in (
+            ("grant_duration", "VARCHAR(16)"),
+            ("grant_expires_at", "DATETIME"),
+        ):
+            if col_name not in ar_columns:
+                with engine.begin() as conn:
+                    conn.execute(text(f"ALTER TABLE access_requests ADD COLUMN {col_name} {col_type}"))
 
     if not inspector.has_table("job_marketplace_categories"):
         with engine.begin() as conn:
