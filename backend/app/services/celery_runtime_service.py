@@ -433,3 +433,26 @@ def apply_celery_deployment(db: Session) -> dict[str, Any]:
         "message": " ".join(messages) if messages else "未执行任何操作",
         "diagnostics": diag,
     }
+
+
+def auto_apply_celery_on_startup(db: Session) -> dict[str, Any] | None:
+    """backend 启动后按界面持久化配置自动 scale/restart Celery（compose 重启后恢复副本与并发）。"""
+    import logging
+
+    logger = logging.getLogger(__name__)
+    flag = os.environ.get("CELERY_AUTO_APPLY_ON_START", "true").strip().lower()
+    if flag in ("0", "false", "no", "off"):
+        logger.info("CELERY_AUTO_APPLY_ON_START=disabled，跳过 Celery 自动应用")
+        return None
+    if not bool(get_cached("pipeline_use_celery", db)):
+        return None
+    if not _docker_available():
+        logger.info("未检测到 docker.sock，跳过 Celery 自动应用")
+        return None
+    try:
+        result = apply_celery_deployment(db)
+        logger.info("Celery 自动应用: %s", result.get("message"))
+        return result
+    except Exception:
+        logger.exception("Celery 自动应用失败")
+        return None

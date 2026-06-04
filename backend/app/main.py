@@ -1,5 +1,8 @@
 from contextlib import asynccontextmanager
 
+import asyncio
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -32,6 +35,20 @@ async def lifespan(_: FastAPI):
     start_cloud_sync_scheduler()
     start_host_probe_scheduler()
     start_job_schedule_scheduler()
+
+    async def _auto_apply_celery_deferred() -> None:
+        await asyncio.sleep(int(os.environ.get("CELERY_AUTO_APPLY_DELAY_SECONDS", "10")))
+        from app.core.database import SessionLocal
+        from app.services.celery_runtime_service import auto_apply_celery_on_startup
+
+        db = SessionLocal()
+        try:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(None, auto_apply_celery_on_startup, db)
+        finally:
+            db.close()
+
+    asyncio.create_task(_auto_apply_celery_deferred())
     yield
     stop_cloud_sync_scheduler()
     stop_host_probe_scheduler()

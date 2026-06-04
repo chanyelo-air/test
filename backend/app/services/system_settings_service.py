@@ -22,6 +22,13 @@ SECRET_KEYS: frozenset[str] = frozenset({
 })
 RESTART_KEYS = frozenset({"database_url", "redis_url", "celery_broker_url", "celery_result_backend"})
 BOOTSTRAP_KEYS = RESTART_KEYS
+# 界面保存后写入 data/system_config.json，compose 重启后仍可读（并用于恢复 DB）
+UI_PERSIST_KEYS = frozenset({
+    "pipeline_use_celery",
+    "pipeline_celery_fallback_local",
+    "celery_worker_concurrency",
+    "celery_worker_replicas",
+})
 
 ENV_KEY_ALIASES: dict[str, str] = {
     "platform_name": "app_name",
@@ -126,9 +133,9 @@ SETTING_GROUPS: list[dict[str, Any]] = [
             {"key": "pipeline_celery_fallback_local", "label": "Worker 不可用时回退本地线程", "type": "bool",
              "hint": "仅当 Broker 不可用或 Worker 未响应时生效；关闭后任务保持排队等待 Worker，不会自动改本地线程"},
             {"key": "celery_worker_concurrency", "label": "Worker 并发数（每容器）", "type": "int",
-             "hint": "单个 Celery 容器内同时执行的任务数（--concurrency）。保存后点击「应用 Celery 配置」重启 Worker 生效"},
+             "hint": "保存后写入持久化配置；backend 启动约 10s 内自动应用到 Celery 容器，也可点「应用 Celery 配置」立即生效"},
             {"key": "celery_worker_replicas", "label": "Worker 容器副本数", "type": "int",
-             "hint": "Docker Compose 下 celery 服务副本数（如 2 表示起 2 个容器）。需 backend 挂载 docker.sock 且配置 CELERY_DEPLOY_COMPOSE_FILE 后一键应用"},
+             "hint": "compose 重启后 backend 会自动 scale 到该副本数（需 docker.sock）；保存后亦可点「应用 Celery 配置」立即生效"},
         ],
     },
     {
@@ -213,6 +220,10 @@ def _bootstrap_path() -> Path:
     return Path(__file__).resolve().parent.parent.parent / "data" / "system_config.json"
 
 
+def _persist_file_keys() -> frozenset[str]:
+    return BOOTSTRAP_KEYS | UI_PERSIST_KEYS
+
+
 def load_bootstrap_file() -> dict[str, str]:
     path = _bootstrap_path()
     if not path.exists():
@@ -221,7 +232,7 @@ def load_bootstrap_file() -> dict[str, str]:
         data = json.loads(path.read_text(encoding="utf-8"))
         out: dict[str, str] = {}
         for k, v in data.items():
-            if k not in BOOTSTRAP_KEYS:
+            if k not in _persist_file_keys():
                 continue
             raw = str(v)
             if k in SECRET_KEYS and raw.strip():
@@ -236,7 +247,13 @@ def load_bootstrap_file() -> dict[str, str]:
 def write_bootstrap_file(values: dict[str, Any]) -> None:
     path = _bootstrap_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {}
+    existing: dict[str, Any] = {}
+    if path.exists():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            existing = {}
+    payload: dict[str, Any] = dict(existing)
     for k in BOOTSTRAP_KEYS:
         v = values.get(k, "")
         if k in SECRET_KEYS and v:
@@ -244,6 +261,55 @@ def write_bootstrap_file(values: dict[str, Any]) -> None:
         else:
             payload[k] = v if v is not None else ""
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def persist_ui_settings_to_file(db: Session) -> None:
+    """将 Celery 等界面配置写入 system_config.json（backend_data 卷持久化）。"""
+    path = _bootstrap_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existing: dict[str, Any] = {}
+    if path.exists():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            existing = {}
+    changed = False
+    for key in UI_PERSIST_KEYS:
+        val, _ = resolve_setting(key, db=db)
+        stored: str | bool = val if val is not None else ""
+        if isinstance(stored, bool):
+            text = "true" if stored else "false"
+        else:
+            text = str(stored)
+        if existing.get(key) != text:
+            existing[key] = text
+            changed = True
+    if changed:
+        path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def sync_ui_persist_from_file(db: Session) -> bool:
+    """DB 无记录时从 system_config.json 恢复界面配置。"""
+    bootstrap = load_bootstrap_file()
+    if not bootstrap:
+        return False
+    db_map = _load_db_map(db)
+    changed = False
+    for key in UI_PERSIST_KEYS:
+        if key in db_map or key not in bootstrap:
+            continue
+        raw = bootstrap[key]
+        if raw is None or (isinstance(raw, str) and not str(raw).strip()):
+            continue
+        meta = _field_meta(key)
+        coerced = _coerce_value(key, raw, meta.get("type", "str"))
+        encoded, is_secret = _encode_stored(key, coerced)
+        db.add(SystemSetting(key=key, value=encoded, is_secret=is_secret))
+        changed = True
+    if changed:
+        db.commit()
+        invalidate_cache()
+    return changed
 
 
 def invalidate_cache() -> None:
@@ -359,6 +425,11 @@ def resolve_setting(key: str, db: Session | None = None, *, db_map: dict[str, Sy
             return default, "db"
         if db_val is False or db_val is True:
             return db_val, "db"
+
+    if key in UI_PERSIST_KEYS:
+        bootstrap = load_bootstrap_file()
+        if key in bootstrap and str(bootstrap[key]).strip():
+            return _coerce_value(key, bootstrap[key], ftype), "file"
 
     if key in BOOTSTRAP_KEYS:
         bootstrap = load_bootstrap_file()
@@ -476,6 +547,8 @@ def update_settings(db: Session, values: dict[str, Any]) -> dict[str, Any]:
         current = load_bootstrap_file()
         current.update(bootstrap_payload)
         write_bootstrap_file(current)
+
+    persist_ui_settings_to_file(db)
 
     invalidate_cache()
     from app.services.redis_lock import reset_redis_client

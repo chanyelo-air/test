@@ -36,6 +36,9 @@ def run_bootstrap() -> None:
         if any(prune_all_retention(db).values()):
             db.commit()
         apply_celery_config(db)
+        from app.services.system_settings_service import sync_ui_persist_from_file
+
+        sync_ui_persist_from_file(db)
         from app.services.pipeline_service import prune_all_pipeline_runs
 
         if prune_all_pipeline_runs(db):

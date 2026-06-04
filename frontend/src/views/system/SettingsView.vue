@@ -78,6 +78,7 @@ const isSettingsSection = computed(() => activeSection.value !== 'projects')
 
 const SOURCE_LABELS: Record<string, string> = {
   db: '界面配置',
+  file: '持久化文件',
   env: '环境变量',
   bootstrap: '持久化文件',
   default: '系统默认',
