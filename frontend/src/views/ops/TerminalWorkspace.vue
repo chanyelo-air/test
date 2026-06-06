@@ -32,7 +32,7 @@ const sftpActiveTab = computed({
   set: (val: string) => {
     const hostId = Number(val)
     if (hostId) {
-      terminalStore.setActive(hostId)
+      terminalStore.focusHost(hostId)
       updateQuery()
     }
   },
@@ -58,7 +58,7 @@ function connectHost(host: TerminalHost, tab: 'terminal' | 'sftp' = 'terminal') 
   }
   modeTab.value = tab
   if (tab === 'terminal') {
-    terminalPanel.value?.openHost(host)
+    terminalPanel.value?.openHost(host, { forceNew: true })
   } else {
     terminalStore.openHost(host)
   }
@@ -96,12 +96,12 @@ function restoreSessions() {
   nextTick(() => terminalPanel.value?.switchTo(terminalStore.activeTabId!))
 }
 
-function onTabChange(hostId: number) {
-  terminalStore.setActive(hostId)
+function onTabChange(tabId: string) {
+  terminalStore.setActive(tabId)
   updateQuery()
 }
 
-function onTabClose(_hostId: number) {
+function onTabClose(_tabId: string) {
   if (!terminalStore.tabs.length) {
     router.replace({ path: '/terminal' })
   } else {
@@ -111,7 +111,9 @@ function onTabClose(_hostId: number) {
 
 watch(modeTab, () => {
   if (modeTab.value === 'terminal' && activeHost.value) {
-    const tab = terminalStore.tabs.find((t) => t.host.id === activeHost.value!.id)
+    const tab =
+      terminalStore.tabs.find((t) => t.tabId === terminalStore.activeTabId) ??
+      terminalStore.tabs.find((t) => t.host.id === activeHost.value!.id)
     nextTick(() => {
       if (tab) {
         terminalPanel.value?.switchTo(tab.tabId)

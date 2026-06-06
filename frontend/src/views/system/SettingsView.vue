@@ -124,6 +124,44 @@ function sourceTagType(field: SystemSettingField) {
   return 'info'
 }
 
+function intFieldMin(field: SystemSettingField): number {
+  switch (field.key) {
+    case 'cloud_sync_auto_interval_minutes':
+      return 5
+    case 'host_probe_interval_minutes':
+    case 'host_probe_timeout_seconds':
+    case 'celery_worker_concurrency':
+    case 'celery_worker_replicas':
+      return 1
+    case 'pipeline_approval_code_length':
+      return 8
+    default:
+      return 0
+  }
+}
+
+function intFieldMax(field: SystemSettingField): number | undefined {
+  switch (field.key) {
+    case 'cloud_sync_auto_interval_minutes':
+    case 'host_probe_interval_minutes':
+      return 1440
+    case 'host_probe_timeout_seconds':
+      return 30
+    case 'terminal_idle_timeout_minutes':
+      return 1440
+    case 'terminal_max_sessions_per_user':
+      return 100
+    case 'pipeline_approval_code_length':
+      return 12
+    case 'celery_worker_concurrency':
+      return 32
+    case 'celery_worker_replicas':
+      return 8
+    default:
+      return undefined
+  }
+}
+
 async function applyCeleryConfig() {
   if (!canManage.value) return
   try {
@@ -496,22 +534,8 @@ onMounted(async () => {
                   <el-input-number
                     v-model="form[field.key]"
                     :disabled="!canManage"
-                    :min="
-                      field.key === 'cloud_sync_auto_interval_minutes'
-                        ? 5
-                        : field.key === 'celery_worker_concurrency'
-                          ? 1
-                          : 1
-                    "
-                    :max="
-                      field.key === 'cloud_sync_auto_interval_minutes'
-                        ? 1440
-                        : field.key === 'celery_worker_concurrency'
-                          ? 32
-                          : field.key === 'celery_worker_replicas'
-                            ? 8
-                            : undefined
-                    "
+                    :min="intFieldMin(field)"
+                    :max="intFieldMax(field)"
                   />
                 </template>
                 <template v-else-if="field.type === 'select'">

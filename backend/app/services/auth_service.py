@@ -22,7 +22,7 @@ def authenticate_local(db: Session, username: str, password: str) -> User | None
         .filter(User.username == username, User.is_active.is_(True))
         .first()
     )
-    if not user or not user.hashed_password:
+    if not user or user.auth_source != AuthSource.LOCAL or not user.hashed_password:
         return None
     if not verify_password(password, user.hashed_password):
         return None
@@ -42,12 +42,25 @@ def authenticate_ldap(db: Session, username: str, password: str) -> User | None:
     if user:
         if not user.is_active:
             return None
-        return user
+        user.auth_source = AuthSource.LDAP
+        user.hashed_password = None
+        if profile.get("display_name"):
+            user.display_name = profile["display_name"]
+        if profile.get("email"):
+            user.email = profile["email"]
+        db.commit()
+        return (
+            db.query(User)
+            .options(joinedload(User.roles).joinedload(Role.permissions))
+            .filter(User.id == user.id)
+            .first()
+        )
     user = User(
         username=profile["username"],
         display_name=profile.get("display_name"),
         email=profile.get("email"),
         auth_source=AuthSource.LDAP,
+        hashed_password=None,
         is_active=True,
     )
     db.add(user)

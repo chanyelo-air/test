@@ -136,7 +136,7 @@ async function save() {
     return
   }
   if (editingUser.value && form.value.password && editingUser.value.auth_source !== 'local') {
-    ElMessage.warning('LDAP 用户请在目录服务中修改密码')
+    ElMessage.warning('LDAP 用户请在目录服务中修改密码，本系统不支持重置')
     return
   }
   const payload: Record<string, unknown> = {
@@ -299,7 +299,7 @@ onMounted(load)
         <p v-if="editingUser" class="field-hint">管理员可为本地用户重置登录密码。</p>
       </el-form-item>
       <el-form-item v-else-if="editingUser" label="密码">
-        <span class="text-muted">LDAP 用户请在目录服务中修改密码</span>
+        <span class="text-muted">LDAP 用户请在目录服务中修改密码，本系统不支持重置</span>
       </el-form-item>
       <el-form-item label="显示名">
         <el-input v-model="form.display_name" placeholder="可选" />

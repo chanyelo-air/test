@@ -1,4 +1,4 @@
-import os
+import posixpath
 import stat
 from datetime import datetime, timezone
 
@@ -12,19 +12,26 @@ MAX_READ_BYTES = 512 * 1024  # 512KB text preview
 
 
 def _safe_remote_name(name: str) -> str:
-    base = os.path.basename((name or "").replace("\\", "/"))
+    base = posixpath.basename((name or "").replace("\\", "/"))
     if not base or base in (".", ".."):
         raise ValueError("非法文件名")
     return base
 
 
 def normalize_remote_path(path: str) -> str:
-    raw = (path or "/").replace("\\", "/")
-    normalized = os.path.normpath(raw).replace("\\", "/")
-    if normalized in (".", ""):
+    """规范化远程 Linux 路径（SFTP/SSH 始终为 POSIX，勿用 os.path）。"""
+    raw = (path or "/").replace("\\", "/").strip()
+    if not raw or raw == ".":
+        return "/"
+    if not raw.startswith("/"):
+        raw = f"/{raw}"
+    normalized = posixpath.normpath(raw)
+    if normalized in ("", "."):
         return "/"
     if not normalized.startswith("/"):
         normalized = f"/{normalized}"
+    if normalized == "/.." or "/../" in normalized or normalized.endswith("/.."):
+        raise ValueError("非法路径")
     return normalized
 
 
@@ -40,7 +47,7 @@ def parent_remote_path(path: str) -> str | None:
     normalized = normalize_remote_path(path)
     if normalized == "/":
         return None
-    parent = os.path.dirname(normalized)
+    parent = posixpath.dirname(normalized)
     return normalize_remote_path(parent)
 
 

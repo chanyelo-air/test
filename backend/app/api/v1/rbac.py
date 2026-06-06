@@ -213,7 +213,7 @@ def update_user(
         user.is_active = body.is_active
     if body.password:
         if user.auth_source != AuthSource.LOCAL:
-            raise HTTPException(status_code=400, detail="LDAP 用户请在目录服务中修改密码")
+            raise HTTPException(status_code=400, detail="LDAP 用户请在目录服务中修改密码，本系统不支持重置")
         user.hashed_password = get_password_hash(body.password)
     if body.role_ids is not None and not user.is_superuser:
         db.query(UserRole).filter(UserRole.user_id == user_id).delete()

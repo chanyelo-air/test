@@ -7,8 +7,8 @@ import TerminalWatermark from '@/components/TerminalWatermark.vue'
 import { TerminalSession, type TerminalHost } from '@/utils/terminal'
 
 const emit = defineEmits<{
-  'tab-change': [hostId: number]
-  'tab-close': [hostId: number]
+  'tab-change': [tabId: string]
+  'tab-close': [tabId: string]
 }>()
 
 const terminalStore = useTerminalStore()
@@ -38,7 +38,7 @@ const activeTab = computed({
     terminalStore.setActive(val)
     const tab = terminalStore.tabs.find((t) => t.tabId === val)
     if (tab) {
-      emit('tab-change', tab.host.id)
+      emit('tab-change', tab.tabId)
       sessions.get(val)?.sendResize()
     }
   },
@@ -50,12 +50,12 @@ function setContainerRef(el: HTMLElement | null, tabId: string) {
   if (el) containerMap.set(tabId, el)
 }
 
-function openHost(host: TerminalHost) {
+function openHost(host: TerminalHost, options?: { forceNew?: boolean }) {
   if (!host.has_credential) {
     ElMessage.warning('该主机未绑定 SSH 凭证，请先绑定')
     return
   }
-  const tabId = terminalStore.openHost(host)
+  const tabId = terminalStore.openHost(host, options)
   activateSession(tabId)
 }
 
@@ -82,14 +82,12 @@ function switchTo(tabId: string) {
 }
 
 function closeTab(tabId: string) {
-  const tab = terminalStore.tabs.find((t) => t.tabId === tabId)
-  const hostId = tab?.host.id
   const session = sessions.get(tabId)
   session?.dispose()
   sessions.delete(tabId)
   containerMap.delete(tabId)
   terminalStore.closeTab(tabId)
-  if (hostId) emit('tab-close', hostId)
+  emit('tab-close', tabId)
 }
 
 function disposeAll() {
