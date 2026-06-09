@@ -54,7 +54,7 @@ def _user_out(user: User) -> UserOut:
         email=user.email,
         display_name=user.display_name,
         is_active=user.is_active,
-        auth_source=user.auth_source.value,
+        auth_source=user.auth_source.value if user.auth_source else AuthSource.LOCAL.value,
         is_superuser=user.is_superuser,
         roles=[_role_out(r) for r in user.roles],
         permissions=perms if not user.is_superuser else ["*"],
@@ -177,6 +177,7 @@ def create_user(
         email=body.email,
         display_name=body.display_name,
         hashed_password=get_password_hash(body.password),
+        auth_source=AuthSource.LOCAL,
         is_active=body.is_active,
     )
     db.add(user)
@@ -212,9 +213,10 @@ def update_user(
             raise HTTPException(status_code=400, detail="不能禁用超级管理员")
         user.is_active = body.is_active
     if body.password:
-        if user.auth_source != AuthSource.LOCAL:
+        if user.auth_source == AuthSource.LDAP:
             raise HTTPException(status_code=400, detail="LDAP 用户请在目录服务中修改密码，本系统不支持重置")
         user.hashed_password = get_password_hash(body.password)
+        user.auth_source = AuthSource.LOCAL
     if body.role_ids is not None and not user.is_superuser:
         db.query(UserRole).filter(UserRole.user_id == user_id).delete()
         for rid in body.role_ids:

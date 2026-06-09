@@ -5,7 +5,7 @@ from app.api.deps import get_current_user
 from app.core.auth_cookies import clear_access_token_cookie, set_access_token_cookie
 from app.core.database import get_db
 from app.core.security import create_access_token
-from app.models import User
+from app.models import AuthSource, User
 from app.core.csrf import set_csrf_cookie, clear_csrf_cookie
 from app.schemas import CsrfTokenOut, LoginRequest, MenuItem, MessageOut, PermissionOut, RoleOut, Token, UserOut
 from app.services.auth_service import authenticate_ldap, authenticate_local, get_user_permissions
@@ -167,6 +167,26 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
         user = authenticate_local(db, body.username, body.password)
     if not user:
         record_login_failure(client_ip, body.username)
+        existing = (
+            db.query(User)
+            .filter(User.username == body.username, User.is_active.is_(True))
+            .first()
+        )
+        if existing and body.auth_type == "local" and existing.auth_source == AuthSource.LDAP:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="该账号为 LDAP 用户，请切换为 LDAP 登录",
+            )
+        if (
+            existing
+            and body.auth_type == "ldap"
+            and existing.auth_source != AuthSource.LDAP
+            and existing.hashed_password
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="该账号为本地用户，请切换为「本地用户」登录",
+            )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
     clear_login_failures(client_ip, body.username)
     token = create_access_token(user.id, extra={"username": user.username})

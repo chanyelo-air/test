@@ -22,7 +22,9 @@ def authenticate_local(db: Session, username: str, password: str) -> User | None
         .filter(User.username == username, User.is_active.is_(True))
         .first()
     )
-    if not user or user.auth_source != AuthSource.LOCAL or not user.hashed_password:
+    if not user or not user.hashed_password:
+        return None
+    if user.auth_source == AuthSource.LDAP:
         return None
     if not verify_password(password, user.hashed_password):
         return None

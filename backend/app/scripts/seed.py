@@ -3,7 +3,7 @@
 from app.config.permission_catalog import PERMISSIONS
 from app.core.config import settings
 from app.core.security import get_password_hash
-from app.models import Permission, Project, ProjectMember, Role, RolePermission, User, UserRole
+from app.models import AuthSource, Permission, Project, ProjectMember, Role, RolePermission, User, UserRole
 
 PERMISSION_META: dict[str, tuple[str, str, str]] = {
     p.code: (p.name, p.module, p.description) for p in PERMISSIONS
@@ -67,6 +67,7 @@ def seed_database(db) -> None:
             display_name="系统管理员",
             email="admin@opsplatform.local",
             hashed_password=get_password_hash(settings.default_admin_password),
+            auth_source=AuthSource.LOCAL,
             is_active=True,
             is_superuser=True,
         )
