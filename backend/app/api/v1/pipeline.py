@@ -10,6 +10,7 @@ from app.api.deps import get_current_project_id, get_current_user
 from app.core.database import SessionLocal, get_db
 from app.core.auth_cookies import read_ws_access_token
 from app.core.security import decode_access_token
+from app.services.token_version_service import verify_token_payload_for_user
 from app.middleware.permissions import require_permission
 from app.core.config import settings
 from app.models import App, AppEnv, ImageRegistry, PipelineRun, User
@@ -1022,7 +1023,10 @@ async def pipeline_websocket(
             .filter(UserModel.id == int(payload["sub"]), UserModel.is_active.is_(True))
             .first()
         )
-        if not user or not auth_engine.can_access_project(db, user, project_id, "access"):
+        if not user or not verify_token_payload_for_user(payload, user):
+            await websocket.close(code=4401)
+            return
+        if not auth_engine.can_access_project(db, user, project_id, "access"):
             await websocket.close(code=4403)
             return
         if not user.is_superuser and not auth_engine.has_func_permission(user, "pipeline:view"):
@@ -1069,7 +1073,10 @@ async def pipeline_websocket(
                     or step != last_step
                     or run.status in ("success", "failed", "rolled_back", "rejected")
                 ):
-                    await websocket.send_json({"event": "update", "data": data})
+                    try:
+                        await websocket.send_json({"event": "update", "data": data})
+                    except Exception:
+                        break
                     last_logs = data["logs"]
                     last_status = run.status
                     last_step = step

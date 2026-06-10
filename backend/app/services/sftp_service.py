@@ -6,9 +6,8 @@ import paramiko
 from sqlalchemy.orm import Session
 
 from app.models import Host
+from app.services.file_limits_service import sftp_max_read_bytes, sftp_max_read_kb
 from app.services.ssh_tunnel import close_ssh_client, open_ssh_client
-
-MAX_READ_BYTES = 512 * 1024  # 512KB text preview
 
 
 def _safe_remote_name(name: str) -> str:
@@ -136,8 +135,9 @@ class SftpService:
             attr = sftp.stat(remote_path)
             if stat.S_ISDIR(attr.st_mode):
                 raise ValueError("不能读取目录")
-            if attr.st_size and attr.st_size > MAX_READ_BYTES:
-                raise ValueError(f"文件超过 {MAX_READ_BYTES // 1024}KB，请下载查看")
+            if attr.st_size and attr.st_size > sftp_max_read_bytes(db):
+                limit_kb = sftp_max_read_kb(db)
+                raise ValueError(f"文件超过 {limit_kb}KB，请下载查看")
             with sftp.open(remote_path, "r") as remote_file:
                 data = remote_file.read()
             if isinstance(data, bytes):

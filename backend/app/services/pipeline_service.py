@@ -1,9 +1,26 @@
 import re
-import shlex
 from collections.abc import Callable
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
+
+from app.core.shell_safety import (
+    ShellSafetyError,
+    assert_docker_container_name,
+    assert_docker_image_ref,
+    assert_git_ref,
+    build_docker_backup_command,
+    build_docker_pull_command,
+    build_docker_rm_command,
+    build_docker_rollback_command,
+    build_docker_run_command,
+    parse_docker_env_arg,
+    parse_docker_volume_arg,
+    parse_network_mode,
+    parse_port_mapping,
+    split_docker_extra_args,
+    validate_script_context,
+)
 
 from app.models import App, AppEnv, Host, ImageRegistry, PipelineRun
 from app.services.app_env_service import resolve_env_hosts
@@ -38,38 +55,37 @@ def _publish_target(env: AppEnv) -> str:
     return (getattr(env, "publish_target", None) or "remote").strip().lower()
 
 
-def _build_port_args(env: AppEnv) -> str:
-    mappings: list[str] = []
+def _build_port_args(env: AppEnv) -> list[str]:
+    args: list[str] = []
     if env.port_mappings and env.port_mappings.strip():
         for part in re.split(r"[\s,;]+", env.port_mappings.strip()):
             part = part.strip()
             if not part:
                 continue
-            if ":" in part:
-                mappings.append(f"-p {part}")
-            else:
-                mappings.append(f"-p {part}:{part}")
+            args.extend(parse_port_mapping(part))
     elif env.container_port:
-        mappings.append(f"-p {env.container_port}:{env.container_port}")
-    return " ".join(mappings)
+        args.extend(parse_port_mapping(str(env.container_port)))
+    return args
 
 
-def _build_network_args(env: AppEnv) -> str:
+def _build_network_args(env: AppEnv) -> list[str]:
     mode = (env.network_mode or "").strip()
-    if not mode or mode == "bridge":
-        return ""
-    return f"--network {shlex.quote(mode)}"
+    if not mode:
+        return []
+    return parse_network_mode(mode)
 
 
-def _build_run_options(env: AppEnv) -> str:
-    parts = [
-        _build_port_args(env),
-        _build_network_args(env),
-        " ".join(f"-e {k}={v}" for k, v in (env.env_vars or {}).items()),
-        " ".join(f"-v {v.get('source')}:{v.get('target')}" for v in (env.volumes or [])),
-        (env.container_args or "").strip(),
-    ]
-    return " ".join(p for p in parts if p)
+def _build_run_options(env: AppEnv) -> list[str]:
+    args: list[str] = []
+    args.extend(_build_port_args(env))
+    args.extend(_build_network_args(env))
+    for key, val in (env.env_vars or {}).items():
+        args.extend(parse_docker_env_arg(str(key), str(val)))
+    for vol in env.volumes or []:
+        if isinstance(vol, dict):
+            args.extend(parse_docker_volume_arg(str(vol.get("source") or ""), str(vol.get("target") or "")))
+    args.extend(split_docker_extra_args((env.container_args or "").strip()))
+    return args
 
 
 def _format_build_id(run: PipelineRun) -> str:
@@ -142,7 +158,13 @@ class PipelineService:
             return self._fail(db, run, "环境未绑定任何宿主机", on_event)
 
         _app, _env, hosts, reg, image = ctx
-        return self._run_docker_pipeline(db, run, app, env, hosts, reg, image, on_event)
+        try:
+            assert_docker_container_name(app.name)
+            assert_docker_image_ref(image)
+            run_argv = _build_run_options(env)
+        except ShellSafetyError as exc:
+            return self._fail(db, run, str(exc), on_event)
+        return self._run_docker_pipeline(db, run, app, env, hosts, reg, image, run_argv, on_event)
 
     def _run_docker_pipeline(
         self,
@@ -153,43 +175,37 @@ class PipelineService:
         hosts: list[Host],
         reg: ImageRegistry | None,
         image: str,
+        run_argv: list[str],
         on_event: PipelineCallback | None,
     ) -> PipelineRun:
-        run_options = _build_run_options(env)
         try:
             self._set_step(db, run, "pull", on_event)
             for host in hosts:
                 if reg:
                     try:
-                        login_cmd = registry_service.docker_login_command(reg)
+                        results = registry_service.docker_login_remote_hosts(db, [host], reg)
                     except RegistryServiceError as exc:
                         raise RuntimeError(str(exc)) from exc
-                    code, out, err = run_remote_command(db, host, login_cmd)
+                    _target, code, out, err = results[0]
                     self._append_log(db, run, f"[{host.name}] docker login:\n{out}{err}", on_event)
                     if code != 0:
-                        raise RuntimeError(f"Docker login failed on {host.name}: {err}")
-                code, out, err = run_remote_command(db, host, f"docker pull {image}")
+                        raise RuntimeError(f"Docker login failed on {host.name}: {err or out}")
+                pull_cmd = build_docker_pull_command(image)
+                code, out, err = run_remote_command(db, host, pull_cmd)
                 self._append_log(db, run, f"[{host.name}] pull {image}:\n{out}{err}", on_event)
                 if code != 0:
                     raise RuntimeError(f"Pull failed on {host.name}: {err}")
 
             self._set_step(db, run, "backup", on_event)
             for host in hosts:
-                backup_cmd = (
-                    f"docker ps -a --format '{{{{.Names}}}}' | grep -x '{app.name}' && "
-                    f"docker stop -t 10 {app.name} || true; "
-                    f"docker ps -a --format '{{{{.Names}}}}' | grep -x '{app.name}' && "
-                    f"docker rename {app.name} {app.name}_backup || true"
-                )
+                backup_cmd = build_docker_backup_command(app.name)
                 _, out, err = run_remote_command(db, host, backup_cmd)
                 self._append_log(db, run, f"[{host.name}] backup:\n{out}{err}", on_event)
 
             self._set_step(db, run, "start", on_event)
             for host in hosts:
-                start_cmd = (
-                    f"docker rm -f {app.name} 2>/dev/null || true; "
-                    f"docker run -d --name {app.name} {run_options} {image}"
-                )
+                rm_cmd = build_docker_rm_command(app.name)
+                start_cmd = f"{rm_cmd}; {build_docker_run_command(app.name, image, run_argv)}"
                 code, out, err = run_remote_command(db, host, start_cmd)
                 self._append_log(db, run, f"[{host.name}] start:\n{out}{err}", on_event)
                 if code != 0:
@@ -238,6 +254,11 @@ class PipelineService:
             return self._fail(db, run, "未指定 Git Tag 或分支", on_event)
         if ref_type not in ("tag", "branch"):
             return self._fail(db, run, "Git 引用类型无效", on_event)
+        try:
+            assert_git_ref(ref)
+            assert_docker_container_name(app.name)
+        except ShellSafetyError as exc:
+            return self._fail(db, run, str(exc), on_event)
 
         build_id = _format_build_id(run)
         if not run.build_id:
@@ -274,6 +295,7 @@ class PipelineService:
         ctx_map["{repo_url}"] = repo_url
         env_vars = script_env(ctx_map)
 
+        reg: ImageRegistry | None = None
         if env.registry_id:
             reg = db.query(ImageRegistry).filter(ImageRegistry.id == env.registry_id).first()
             if reg:
@@ -296,10 +318,6 @@ class PipelineService:
                 self._append_log_line(db, run, f"Git repository: {safe_repo_url} (credential attached)", on_event)
             if env.registry_id and env_vars.get("REGISTRY_HOST"):
                 self._append_log_line(db, run, f"Registry: {env_vars['REGISTRY_HOST']}", on_event)
-            if build_container_image:
-                self._append_log_line(
-                    db, run, f"Compile container: {build_container_image}", on_event
-                )
             self._append_log_line(
                 db,
                 run,
@@ -325,12 +343,17 @@ class PipelineService:
             script = (getattr(env, "build_script", None) or "").strip()
             if not script:
                 raise RuntimeError("未配置脚本")
+            try:
+                validate_script_context(ctx_map)
+            except ShellSafetyError as exc:
+                raise RuntimeError(str(exc)) from exc
             rendered = render_script(script, ctx_map)
             sections = parse_script_sections(rendered)
             if not sections:
                 raise RuntimeError("脚本内容为空")
 
             executed_any = False
+            remote_registry_logged_in = False
             for step_key, label, body in sections:
                 body = body.strip()
                 if not body:
@@ -339,6 +362,30 @@ class PipelineService:
                 executed_any = True
                 self._set_step(db, run, step_key, on_event)
                 self._append_log_line(db, run, f"========== [{label}] ==========", on_event)
+                if (
+                    step_key == "publish"
+                    and publish_target == "remote"
+                    and hosts
+                    and reg
+                    and not remote_registry_logged_in
+                ):
+                    self._append_log_line(db, run, "远程主机登录镜像仓库…", on_event)
+                    try:
+                        login_results = registry_service.docker_login_remote_hosts(db, hosts, reg)
+                    except RegistryServiceError as exc:
+                        raise RuntimeError(str(exc)) from exc
+                    for target, code, out, err in login_results:
+                        self._append_log_line(
+                            db,
+                            run,
+                            f"[{target.name}] docker login:\n{out}{err}".rstrip(),
+                            on_event,
+                        )
+                        if code != 0:
+                            raise RuntimeError(
+                                f"远程主机 {target.name} docker login 失败: {(err or out).strip()}"
+                            )
+                    remote_registry_logged_in = True
                 use_container = bool(build_container_image and step_key == "compile")
                 if use_container:
                     self._append_log_line(
@@ -441,13 +488,17 @@ class PipelineService:
         on_event: PipelineCallback | None,
     ) -> None:
         self._set_step(db, run, "rollback", on_event)
+        try:
+            assert_docker_container_name(app_name)
+        except ShellSafetyError as exc:
+            self._append_log(db, run, f"ERROR: {exc}", on_event)
+            return
         for host in hosts:
-            run_remote_command(db, host, f"docker rm -f {app_name} 2>/dev/null || true")
+            run_remote_command(db, host, build_docker_rm_command(app_name))
             _, out, err = run_remote_command(
                 db,
                 host,
-                f"docker ps -a --format '{{{{.Names}}}}' | grep -x '{app_name}_backup' && "
-                f"docker rename {app_name}_backup {app_name} && docker start {app_name} || true",
+                build_docker_rollback_command(app_name),
             )
             self._append_log(db, run, f"[{host.name}] rollback:\n{out}{err}", on_event)
 

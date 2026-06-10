@@ -90,6 +90,29 @@ class RegistryService:
         pwd_q = shlex.quote(password)
         return f"printf '%s' {pwd_q} | docker login --username={user_q} --password-stdin {host}"
 
+    def docker_login_remote_hosts(
+        self,
+        db,
+        hosts: list,
+        registry: ImageRegistry,
+    ) -> list[tuple[Any, int, str, str]]:
+        """在远程宿主机上登录镜像仓库（Git 远程发布 / Docker 发布共用）。"""
+        from app.services.ssh_tunnel import run_remote_docker_login
+
+        user, password = self._registry_auth(registry)
+        host = self._registry_host(registry)
+        results: list[tuple[Any, int, str, str]] = []
+        for target in hosts:
+            code, out, err = run_remote_docker_login(
+                db,
+                target,
+                username=user,
+                password=password,
+                registry_host=host,
+            )
+            results.append((target, code, out, err))
+        return results
+
     def script_env_vars(self, registry: ImageRegistry) -> dict[str, str]:
         user, password = self._registry_auth(registry)
         host = self._registry_host(registry)

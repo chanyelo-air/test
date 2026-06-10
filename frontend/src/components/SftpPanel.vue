@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Folder, Document, Upload, Refresh, HomeFilled } from '@element-plus/icons-vue'
 import { sftpApi, type SftpEntry } from '@/api'
+import { useBrandingStore } from '@/stores/branding'
 
 const props = defineProps<{
   hostId: number
@@ -22,6 +23,7 @@ const editorLoading = ref(false)
 const mkdirVisible = ref(false)
 const mkdirName = ref('')
 
+const branding = useBrandingStore()
 const uploadInput = ref<HTMLInputElement | null>(null)
 const uploading = ref(false)
 const uploadPercent = ref(0)
@@ -135,6 +137,13 @@ async function onUploadChange(ev: Event) {
   const input = ev.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
+  const maxMb = branding.sftp_max_upload_mb || 8192
+  const maxBytes = maxMb * 1024 * 1024
+  if (file.size > maxBytes) {
+    ElMessage.warning(`文件超过上限 ${maxMb}MB，请在全局配置中调整 SFTP 单文件上传上限`)
+    input.value = ''
+    return
+  }
   uploading.value = true
   uploadPercent.value = 0
   uploadPhase.value = 'uploading'
@@ -205,6 +214,10 @@ watch(
   },
   { immediate: true },
 )
+
+onMounted(() => {
+  if (!branding.loaded) void branding.load()
+})
 </script>
 
 <template>

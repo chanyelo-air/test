@@ -296,6 +296,23 @@ def get_deploy_diagnostics() -> dict[str, Any]:
     }
 
 
+def public_deploy_diagnostics(diag: dict[str, Any]) -> dict[str, Any]:
+    """面向 API/界面的部署诊断：不暴露容器列表、compose 路径等基础设施细节。"""
+    if not diag:
+        return {}
+    out = dict(diag)
+    for key in (
+        "containers",
+        "compose_project_dir",
+        "compose_file",
+        "compose_env_file",
+        "docker_socket",
+        "compose_project",
+    ):
+        out.pop(key, None)
+    return out
+
+
 def apply_celery_deployment(db: Session) -> dict[str, Any]:
     """按界面配置扩容/重启 Celery 容器。"""
     concurrency = get_celery_worker_concurrency(db)
@@ -316,7 +333,7 @@ def apply_celery_deployment(db: Session) -> dict[str, Any]:
                 "backend 容器内未找到 docker.sock，请确认 compose 已挂载 "
                 "/var/run/docker.sock 到 backend，并重建 backend 镜像（含 docker CLI）。"
             ),
-            "diagnostics": get_deploy_diagnostics(),
+            "diagnostics": public_deploy_diagnostics(get_deploy_diagnostics()),
         }
 
     code, _, derr = _run_cmd(["docker", "info"], timeout=15)
@@ -329,7 +346,7 @@ def apply_celery_deployment(db: Session) -> dict[str, Any]:
             "worker_containers": 0,
             "running_containers": 0,
             "message": f"backend 无法访问 Docker（docker info 失败）: {derr or code}。请确认 app 用户在 docker 组内。",
-            "diagnostics": get_deploy_diagnostics(),
+            "diagnostics": public_deploy_diagnostics(get_deploy_diagnostics()),
         }
 
     compose_prefix, compose_cli = _resolve_compose_cli()
@@ -346,7 +363,7 @@ def apply_celery_deployment(db: Session) -> dict[str, Any]:
                 "backend 容器内仅有 docker 命令、无 compose（会出现 unknown shorthand flag: 'f'）。"
                 "请在宿主机 /app/spug 执行: docker compose build --no-cache backend && docker compose up -d backend"
             ),
-            "diagnostics": get_deploy_diagnostics(),
+            "diagnostics": public_deploy_diagnostics(get_deploy_diagnostics()),
         }
 
     compose = _compose_file()
@@ -431,7 +448,7 @@ def apply_celery_deployment(db: Session) -> dict[str, Any]:
         "worker_containers": len(containers),
         "running_containers": len(running),
         "message": " ".join(messages) if messages else "未执行任何操作",
-        "diagnostics": diag,
+        "diagnostics": public_deploy_diagnostics(diag),
     }
 
 

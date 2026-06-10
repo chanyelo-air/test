@@ -40,6 +40,8 @@ def validate_production_secrets() -> None:
         or len(settings.secret_key) < 32
     ):
         errors.append("SECRET_KEY 过弱或未配置")
+    if not settings.cookie_secure:
+        errors.append("COOKIE_SECURE 在生产环境必须为 true（HTTPS 部署）")
     if errors:
         hint = "（docker compose 请把密钥写在项目根目录 .env，不是 backend/.env）"
         raise RuntimeError("生产环境安全配置不合格: " + "; ".join(errors) + hint)

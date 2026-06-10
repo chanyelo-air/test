@@ -10,10 +10,9 @@ from sqlalchemy.orm import Session
 
 from app.models import SystemSetting
 from app.services.system_settings_service import BRANDING_LOGO_API_PATH, invalidate_cache
+from app.services.file_limits_service import platform_logo_max_bytes, platform_logo_max_mb
 
 ALLOWED_LOGO_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico"}
-MAX_LOGO_SIZE = 2 * 1024 * 1024
-
 
 def branding_logo_dir() -> Path:
     path = Path(__file__).resolve().parent.parent.parent / "data" / "uploads" / "branding"
@@ -37,14 +36,15 @@ def branding_logo_public_url() -> str | None:
     return f"{BRANDING_LOGO_API_PATH}?v={version}"
 
 
-def _validate_upload(file: UploadFile, content: bytes) -> str:
+def _validate_upload(file: UploadFile, content: bytes, db: Session) -> str:
     filename = (file.filename or "").lower()
     ext = Path(filename).suffix
     if ext not in ALLOWED_LOGO_EXTENSIONS:
         allowed = ", ".join(sorted(ALLOWED_LOGO_EXTENSIONS))
         raise HTTPException(status_code=400, detail=f"仅支持 {allowed} 格式")
-    if len(content) > MAX_LOGO_SIZE:
-        raise HTTPException(status_code=400, detail="Logo 文件不能超过 2MB")
+    max_bytes = platform_logo_max_bytes(db)
+    if len(content) > max_bytes:
+        raise HTTPException(status_code=400, detail=f"Logo 文件不能超过 {platform_logo_max_mb(db)}MB")
     if ext == ".svg" and b"<script" in content.lower():
         raise HTTPException(status_code=400, detail="SVG 文件不安全")
     return ext
@@ -71,7 +71,7 @@ def clear_branding_logo_files() -> None:
 
 async def save_branding_logo(db: Session, file: UploadFile) -> str:
     content = await file.read()
-    ext = _validate_upload(file, content)
+    ext = _validate_upload(file, content, db)
     clear_branding_logo_files()
     target = branding_logo_dir() / f"logo{ext}"
     target.write_bytes(content)

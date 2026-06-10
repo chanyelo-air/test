@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1 import api_router
 from app.core.config import settings
 from app.middleware.csrf import CsrfMiddleware
+from app.middleware.security_headers import SecurityHeadersMiddleware
 
 
 @asynccontextmanager
@@ -71,6 +72,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.add_middleware(CsrfMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
 app.include_router(api_router)
 
 

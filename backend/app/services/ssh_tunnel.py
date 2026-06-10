@@ -131,6 +131,33 @@ def run_remote_command(db, host: Host, command: str, timeout: int = 120) -> tupl
         close_ssh_client(client, jump)
 
 
+def run_remote_docker_login(
+    db,
+    host: Host,
+    *,
+    username: str,
+    password: str,
+    registry_host: str,
+    timeout: int = 120,
+) -> tuple[int, str, str]:
+    """SSH 到目标机执行 docker login --password-stdin（非 TTY 安全登录）。"""
+    registry_host = (registry_host or "").strip()
+    user = (username or "").strip()
+    if not registry_host or not user or not password:
+        return 0, "", ""
+    client, jump = open_ssh_client(db, host)
+    try:
+        cmd = f"docker login --username={shlex.quote(user)} --password-stdin {shlex.quote(registry_host)}"
+        stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
+        stdin.write(password)
+        stdin.flush()
+        stdin.channel.shutdown_write()
+        exit_code = stdout.channel.recv_exit_status()
+        return exit_code, stdout.read().decode(), stderr.read().decode()
+    finally:
+        close_ssh_client(client, jump)
+
+
 def upload_remote_file(
     db,
     host: Host,

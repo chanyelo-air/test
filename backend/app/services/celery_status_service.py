@@ -10,7 +10,7 @@ from app.services.celery_runtime_service import (
     get_celery_worker_concurrency,
     get_celery_worker_replicas,
     get_deploy_diagnostics,
-    list_celery_containers,
+    public_deploy_diagnostics,
 )
 from app.services.redis_lock import _broker_reachable, celery_worker_ready
 from app.services.system_settings_service import get_cached, redis_configured
@@ -57,9 +57,9 @@ def get_celery_status(db: Session) -> dict[str, Any]:
         summary = "Broker 不可达，请检查 Redis 与 Celery Broker 地址。"
     elif not worker_online:
         if fallback_local:
-            summary = "Worker 未在线；已开启「本地线程回退」，新任务将改由 Backend 执行。"
+            summary = "Worker 未在线，新任务将改由 Backend 执行。"
         else:
-            summary = "Worker 未在线；任务将入队等待 Worker（不会 45s 后自动改本地线程）。"
+            summary = "Worker 未在线，任务将排队等待。"
     else:
         summary = f"Celery 正常，{len(workers)} 个 Worker 在线。"
 
@@ -70,15 +70,9 @@ def get_celery_status(db: Session) -> dict[str, Any]:
     container_count = int(diag.get("container_count") or 0)
 
     if enabled and broker_reachable and running_count < replicas:
-        summary = (
-            f"配置副本 {replicas}，实际运行容器 {running_count}（共 {container_count} 个 celery 容器记录）。"
-            "请保存后点击「应用 Celery 配置」，并确认 backend 已挂载 docker.sock 与 .env。"
-        )
+        summary = f"运行容器 {running_count}/{replicas}，少于配置副本数。"
     elif enabled and broker_reachable and worker_online:
-        summary = (
-            f"Celery 正常：运行容器 {running_count}/{replicas}，"
-            f"Worker 节点 {len(workers)} 个，每容器并发 {concurrency}。"
-        )
+        summary = f"Celery 正常，运行容器 {running_count}/{replicas}。"
 
     return {
         "enabled": enabled,
@@ -87,13 +81,13 @@ def get_celery_status(db: Session) -> dict[str, Any]:
         "broker_configured": broker_url,
         "broker_reachable": broker_reachable,
         "worker_online": worker_online,
-        "workers": workers,
+        "workers": [],
         "worker_concurrency": concurrency,
         "worker_replicas": replicas,
         "worker_process_count": len(workers),
         "running_container_count": running_count,
         "container_count": container_count,
-        "deploy_diagnostics": diag,
+        "deploy_diagnostics": public_deploy_diagnostics(diag),
         "summary": summary,
     }
 

@@ -19,6 +19,7 @@ const uploading = ref(false)
 const removing = ref(false)
 
 const previewUrl = computed(() => props.modelValue || branding.logo_url || '')
+const logoMaxMb = computed(() => branding.platform_logo_max_mb || 2)
 
 watch(
   () => branding.logo_url,
@@ -30,6 +31,11 @@ watch(
 async function onFileChange(uploadFile: { raw?: File }) {
   const file = uploadFile?.raw
   if (!file || props.disabled) return
+  const maxBytes = logoMaxMb.value * 1024 * 1024
+  if (file.size > maxBytes) {
+    ElMessage.warning(`Logo 不能超过 ${logoMaxMb.value}MB`)
+    return
+  }
   uploading.value = true
   try {
     const { data } = await settingsApi.uploadLogo(file)
@@ -81,7 +87,7 @@ async function removeLogo() {
       <el-button v-if="previewUrl && !disabled" :loading="removing" link type="danger" @click="removeLogo">
         删除图标
       </el-button>
-      <span class="logo-hint">支持 PNG / JPG / SVG / WebP / ICO，不超过 2MB</span>
+      <span class="logo-hint">支持 PNG / JPG / SVG / WebP / ICO，不超过 {{ logoMaxMb }}MB</span>
     </div>
   </div>
 </template>

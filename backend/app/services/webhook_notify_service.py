@@ -7,7 +7,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.core.url_safety import UnsafeUrlError, assert_safe_webhook_url
+from app.core.url_safety import UnsafeUrlError, post_pinned_webhook, resolve_safe_webhook_target
 
 WEBHOOK_TYPES = ("auto", "generic", "wecom", "dingtalk")
 
@@ -188,14 +188,13 @@ def _validate_response(resp: httpx.Response, webhook_type: str) -> None:
 
 def post_webhook(url: str, webhook_type: str, message: str, data: dict[str, Any], *, timeout: float = 10) -> None:
     try:
-        safe_url = assert_safe_webhook_url(url)
+        target = resolve_safe_webhook_target(url)
     except UnsafeUrlError as exc:
         raise WebhookNotifyError(str(exc)) from exc
-    effective_type = resolve_webhook_type(webhook_type, safe_url)
+    effective_type = resolve_webhook_type(webhook_type, target.original_url)
     payload = build_webhook_body(effective_type, message, data)
     try:
-        with httpx.Client(timeout=timeout) as client:
-            resp = client.post(safe_url, json=payload)
-            _validate_response(resp, effective_type)
+        resp = post_pinned_webhook(target, json=payload, timeout=timeout)
+        _validate_response(resp, effective_type)
     except httpx.HTTPError as exc:
         raise WebhookNotifyError(str(exc)) from exc

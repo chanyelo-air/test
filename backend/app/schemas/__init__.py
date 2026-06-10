@@ -31,7 +31,7 @@ class UserBase(BaseModel):
 
 
 class UserCreate(UserBase):
-    password: str = Field(min_length=6)
+    password: str = Field(min_length=8, max_length=128)
     role_ids: list[int] = []
 
 
@@ -39,7 +39,7 @@ class UserUpdate(BaseModel):
     email: str | None = None
     display_name: str | None = None
     is_active: bool | None = None
-    password: str | None = Field(default=None, min_length=6)
+    password: str | None = Field(default=None, min_length=8, max_length=128)
     role_ids: list[int] | None = None
 
 
@@ -1222,6 +1222,10 @@ class PlatformBrandingOut(BaseModel):
     logo_abbr: str
     logo_url: str | None = None
     terminal_watermark_enabled: bool = False
+    sftp_max_upload_mb: int = 8192
+    sftp_max_read_kb: int = 512
+    platform_logo_max_mb: int = 2
+    http_max_body_mb: int = 64
 
 
 class EnvDefinitionOut(BaseModel):

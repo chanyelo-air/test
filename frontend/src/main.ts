@@ -8,6 +8,8 @@ import App from './App.vue'
 import router from './router'
 import { useBrandingStore } from './stores/branding'
 import { useEnvDefinitionsStore } from './stores/envDefinitions'
+import { registerUnauthorizedHandler } from './utils/authSession'
+import { useAuthStore } from './stores/auth'
 
 function bootstrap() {
   const app = createApp(App)
@@ -23,6 +25,13 @@ function bootstrap() {
 
   app.use(pinia)
   app.use(router)
+  registerUnauthorizedHandler(async () => {
+    const auth = useAuthStore()
+    await auth.logout()
+    if (!router.currentRoute.value.path.startsWith('/login')) {
+      await router.push('/login')
+    }
+  })
   app.use(ElementPlus)
   app.mount('#app')
   void useBrandingStore().load()

@@ -1,10 +1,13 @@
-"""出站 URL 安全校验，降低 SSRF 风险。"""
+"""出站 URL 安全校验，降低 SSRF 与 DNS Rebinding 风险。"""
 
 from __future__ import annotations
 
 import ipaddress
 import socket
+from dataclasses import dataclass
 from urllib.parse import urlparse
+
+import httpx
 
 _BLOCKED_HOSTNAMES = frozenset(
     {
@@ -18,6 +21,17 @@ _BLOCKED_HOSTNAMES = frozenset(
 
 class UnsafeUrlError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class SafeWebhookTarget:
+    """已通过 IP 校验的 Webhook 目标；实际连接应使用 pinned_ip + Host 头。"""
+
+    original_url: str
+    hostname: str
+    port: int
+    path_with_query: str
+    pinned_ip: str
 
 
 def _hostname_blocked(host: str) -> bool:
@@ -59,8 +73,15 @@ def _resolve_host_ips(host: str, port: int) -> list[ipaddress._BaseAddress]:
     return ips
 
 
-def assert_safe_webhook_url(url: str) -> str:
-    """Webhook 仅允许 HTTPS，且目标不得为内网/本机。"""
+def _path_with_query(parsed) -> str:
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+    return path
+
+
+def resolve_safe_webhook_target(url: str) -> SafeWebhookTarget:
+    """解析并校验 Webhook URL，返回用于固定 IP 连接的目标信息。"""
     raw = (url or "").strip()
     if not raw:
         raise UnsafeUrlError("Webhook URL 不能为空")
@@ -81,8 +102,46 @@ def assert_safe_webhook_url(url: str) -> str:
     try:
         literal = ipaddress.ip_address(host)
         _check_ip(literal)
+        pinned_ip = str(literal)
     except ValueError:
-        for ip in _resolve_host_ips(host, port):
+        resolved = _resolve_host_ips(host, port)
+        for ip in resolved:
             _check_ip(ip)
+        pinned_ip = str(resolved[0])
 
-    return raw
+    return SafeWebhookTarget(
+        original_url=raw,
+        hostname=host,
+        port=port,
+        path_with_query=_path_with_query(parsed),
+        pinned_ip=pinned_ip,
+    )
+
+
+def assert_safe_webhook_url(url: str) -> str:
+    """Webhook 仅允许 HTTPS，且目标不得为内网/本机（保存配置时校验）。"""
+    return resolve_safe_webhook_target(url).original_url
+
+
+def pinned_webhook_url(target: SafeWebhookTarget) -> str:
+    if ":" in target.pinned_ip and not target.pinned_ip.startswith("["):
+        host_part = f"[{target.pinned_ip}]"
+    else:
+        host_part = target.pinned_ip
+    return f"https://{host_part}:{target.port}{target.path_with_query}"
+
+
+def post_pinned_webhook(
+    target: SafeWebhookTarget,
+    *,
+    json: dict | None = None,
+    timeout: float = 10,
+) -> httpx.Response:
+    """向已校验 IP 发起 HTTPS 请求，SNI/Host 仍使用原域名，避免 DNS Rebinding。"""
+    with httpx.Client(timeout=timeout) as client:
+        return client.post(
+            pinned_webhook_url(target),
+            headers={"Host": target.hostname},
+            json=json,
+            extensions={"sni_hostname": target.hostname},
+        )

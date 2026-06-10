@@ -3,7 +3,9 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import get_current_superuser, get_current_user
 from app.core.database import get_db
-from app.core.security import get_password_hash
+from app.core.security import decode_access_token, get_password_hash
+from app.services.token_version_service import bump_users_with_role, bump_user_token_version
+from app.core.password_policy import validate_password_strength
 from app.middleware.permissions import require_permission
 from app.models import (
     AssetGrant,
@@ -35,6 +37,13 @@ from app.services.auth_service import get_user_permissions
 router = APIRouter(prefix="/rbac", tags=["RBAC"])
 
 PROTECTED_ROLE_NAMES = frozenset({"admin", "viewer"})
+
+
+def _validate_user_password(password: str) -> None:
+    try:
+        validate_password_strength(password)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 def _role_out(role: Role) -> RoleOut:
@@ -123,6 +132,7 @@ def update_role(
         db.query(RolePermission).filter(RolePermission.role_id == role_id).delete()
         for pid in body.permission_ids:
             db.add(RolePermission(role_id=role_id, permission_id=pid))
+        bump_users_with_role(db, role_id)
     db.commit()
     role = db.query(Role).options(joinedload(Role.permissions)).filter(Role.id == role_id).first()
     return _role_out(role)
@@ -172,6 +182,7 @@ def create_user(
 ):
     if db.query(User).filter(User.username == body.username).first():
         raise HTTPException(status_code=400, detail="用户名已存在")
+    _validate_user_password(body.password)
     user = User(
         username=body.username,
         email=body.email,
@@ -204,6 +215,7 @@ def update_user(
     user = db.query(User).filter(User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="用户不存在")
+    bump_needed = False
     if body.email is not None:
         user.email = body.email
     if body.display_name is not None:
@@ -211,16 +223,23 @@ def update_user(
     if body.is_active is not None:
         if user.is_superuser and not body.is_active:
             raise HTTPException(status_code=400, detail="不能禁用超级管理员")
+        if user.is_active != body.is_active:
+            bump_needed = True
         user.is_active = body.is_active
     if body.password:
         if user.auth_source == AuthSource.LDAP:
             raise HTTPException(status_code=400, detail="LDAP 用户请在目录服务中修改密码，本系统不支持重置")
+        _validate_user_password(body.password)
         user.hashed_password = get_password_hash(body.password)
         user.auth_source = AuthSource.LOCAL
+        bump_needed = True
     if body.role_ids is not None and not user.is_superuser:
         db.query(UserRole).filter(UserRole.user_id == user_id).delete()
         for rid in body.role_ids:
             db.add(UserRole(user_id=user_id, role_id=rid))
+        bump_needed = True
+    if bump_needed:
+        bump_user_token_version(db, user_id)
     db.commit()
     user = (
         db.query(User)

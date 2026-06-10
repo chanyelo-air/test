@@ -307,6 +307,24 @@ def enrich_grant(db: Session, grant: AssetGrant) -> dict:
     return data
 
 
+def resolve_grant_project_id(db: Session, grant: AssetGrant) -> int | None:
+    if grant.target_type == GrantTargetType.PROJECT and grant.target_project_id:
+        return grant.target_project_id
+    if grant.target_type == GrantTargetType.NODE and grant.target_node_id:
+        node = db.query(CmdbNode).filter(CmdbNode.id == grant.target_node_id).first()
+        return node.project_id if node else None
+    if grant.target_type == GrantTargetType.HOST and grant.target_host_id:
+        host = db.query(Host).filter(Host.id == grant.target_host_id).first()
+        return host.project_id if host else None
+    if grant.target_type == GrantTargetType.APP and grant.target_app_id:
+        app = db.query(App).filter(App.id == grant.target_app_id).first()
+        return app.project_id if app else None
+    if grant.target_type == GrantTargetType.JOB and grant.target_job_id:
+        job = db.query(JobTemplate).filter(JobTemplate.id == grant.target_job_id).first()
+        return job.project_id if job else None
+    return None
+
+
 def list_grant_resources(db: Session, project_id: int) -> dict:
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:

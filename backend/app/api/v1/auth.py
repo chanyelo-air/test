@@ -2,17 +2,20 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
-from app.core.auth_cookies import clear_access_token_cookie, set_access_token_cookie
+from app.core.auth_cookies import clear_access_token_cookie, read_access_token, set_access_token_cookie
 from app.core.database import get_db
-from app.core.security import create_access_token
-from app.models import AuthSource, User
+from app.core.security import create_access_token, decode_access_token
+from app.models import User
 from app.core.csrf import set_csrf_cookie, clear_csrf_cookie
 from app.schemas import CsrfTokenOut, LoginRequest, MenuItem, MessageOut, PermissionOut, RoleOut, Token, UserOut
 from app.services.auth_service import authenticate_ldap, authenticate_local, get_user_permissions
 from app.services.login_rate_limit import clear_login_failures, is_login_allowed, record_login_failure
 from app.services.system_settings_service import ldap_enabled as ldap_is_enabled
+from app.services.token_version_service import bump_user_token_version, token_extra_for_user
 
 router = APIRouter(prefix="/auth", tags=["认证"])
+
+_LOGIN_FAIL_MESSAGE = "用户名或密码错误，或登录方式不正确"
 
 
 MENU_DEFINITION: list[MenuItem] = [
@@ -144,10 +147,24 @@ def _user_to_out(user: User) -> UserOut:
 
 
 @router.get("/csrf", response_model=CsrfTokenOut)
-def issue_csrf_token(response: Response):
+def issue_csrf_token(request: Request, response: Response):
     """签发 CSRF Cookie（登录页与 SPA 启动时调用）。"""
-    token = set_csrf_cookie(response)
-    return CsrfTokenOut(csrf_token=token)
+    csrf_token = set_csrf_cookie(response)
+    access = read_access_token(request)
+    if access:
+        payload = decode_access_token(access)
+        if payload and payload.get("sub"):
+            extra = {
+                k: v
+                for k, v in payload.items()
+                if k not in {"sub", "exp", "csrf", "tv"}
+            }
+            extra["csrf"] = csrf_token
+            if "tv" in payload:
+                extra["tv"] = str(payload["tv"])
+            new_token = create_access_token(payload["sub"], extra=extra)
+            set_access_token_cookie(response, new_token)
+    return CsrfTokenOut(csrf_token=csrf_token)
 
 
 @router.post("/login", response_model=Token)
@@ -160,38 +177,17 @@ def login(body: LoginRequest, request: Request, response: Response, db: Session 
         )
     user: User | None = None
     if body.auth_type == "ldap":
-        if not ldap_is_enabled(db):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="LDAP 未启用，请先在全局配置中开启")
-        user = authenticate_ldap(db, body.username, body.password)
+        if ldap_is_enabled(db):
+            user = authenticate_ldap(db, body.username, body.password)
     else:
         user = authenticate_local(db, body.username, body.password)
     if not user:
         record_login_failure(client_ip, body.username)
-        existing = (
-            db.query(User)
-            .filter(User.username == body.username, User.is_active.is_(True))
-            .first()
-        )
-        if existing and body.auth_type == "local" and existing.auth_source == AuthSource.LDAP:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="该账号为 LDAP 用户，请切换为 LDAP 登录",
-            )
-        if (
-            existing
-            and body.auth_type == "ldap"
-            and existing.auth_source != AuthSource.LDAP
-            and existing.hashed_password
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="该账号为本地用户，请切换为「本地用户」登录",
-            )
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_LOGIN_FAIL_MESSAGE)
     clear_login_failures(client_ip, body.username)
-    token = create_access_token(user.id, extra={"username": user.username})
+    csrf_token = set_csrf_cookie(response)
+    token = create_access_token(user.id, extra=token_extra_for_user(user, csrf=csrf_token))
     set_access_token_cookie(response, token)
-    set_csrf_cookie(response)
     return Token(access_token="", token_type="cookie")
 
 

@@ -122,18 +122,33 @@ async function removeUser(user: RbacUser) {
   }
 }
 
+function validatePassword(password: string): string | null {
+  if (password.length < 8) return '密码至少 8 位'
+  if (password.length > 128) return '密码不能超过 128 位'
+  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+    return '密码须同时包含字母和数字'
+  }
+  return null
+}
+
 async function save() {
   if (!form.value.username.trim()) {
     ElMessage.warning('请填写用户名')
     return
   }
-  if (!editingUser.value && form.value.password.length < 6) {
-    ElMessage.warning('新用户密码至少 6 位')
-    return
+  if (!editingUser.value) {
+    const pwdErr = validatePassword(form.value.password)
+    if (pwdErr) {
+      ElMessage.warning(pwdErr)
+      return
+    }
   }
-  if (editingUser.value && form.value.password && form.value.password.length < 6) {
-    ElMessage.warning('新密码至少 6 位')
-    return
+  if (editingUser.value && form.value.password) {
+    const pwdErr = validatePassword(form.value.password)
+    if (pwdErr) {
+      ElMessage.warning(pwdErr)
+      return
+    }
   }
   if (editingUser.value && form.value.password && editingUser.value.auth_source !== 'local') {
     ElMessage.warning('LDAP 用户请在目录服务中修改密码，本系统不支持重置')
@@ -294,7 +309,7 @@ onMounted(load)
           type="password"
           show-password
           autocomplete="new-password"
-          :placeholder="editingUser ? '填写新密码并保存即可重置（留空不修改）' : '至少 6 位'"
+          :placeholder="editingUser ? '填写新密码并保存即可重置（留空不修改）' : '至少 8 位，须含字母和数字'"
         />
         <p v-if="editingUser" class="field-hint">管理员可为本地用户重置登录密码。</p>
       </el-form-item>

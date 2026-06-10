@@ -8,6 +8,10 @@ const DEFAULTS: PlatformBranding = {
   logo_abbr: 'OP',
   logo_url: null,
   terminal_watermark_enabled: false,
+  sftp_max_upload_mb: 8192,
+  sftp_max_read_kb: 512,
+  platform_logo_max_mb: 2,
+  http_max_body_mb: 64,
 }
 
 export const useBrandingStore = defineStore('branding', {
@@ -25,6 +29,10 @@ export const useBrandingStore = defineStore('branding', {
       this.logo_url = payload.logo_url || null
       this.terminal_watermark_enabled =
         payload.terminal_watermark_enabled === true || payload.terminal_watermark_enabled === 'true'
+      this.sftp_max_upload_mb = Number(payload.sftp_max_upload_mb) || DEFAULTS.sftp_max_upload_mb!
+      this.sftp_max_read_kb = Number(payload.sftp_max_read_kb) || DEFAULTS.sftp_max_read_kb!
+      this.platform_logo_max_mb = Number(payload.platform_logo_max_mb) || DEFAULTS.platform_logo_max_mb!
+      this.http_max_body_mb = Number(payload.http_max_body_mb) || DEFAULTS.http_max_body_mb!
       this.applyFavicon()
     },
     applyFavicon() {

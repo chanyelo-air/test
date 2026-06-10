@@ -5,6 +5,7 @@ from app.core.database import get_db
 from app.middleware.permissions import require_permission
 from app.models import AuditLog, Host, User
 from app.schemas import AuditLogListOut, AuditLogOut
+from app.services.audit_sanitize import sanitize_audit_detail
 
 router = APIRouter(prefix="/audit", tags=["审计日志"])
 
@@ -28,8 +29,9 @@ def list_audit_logs(
     if host_id:
         query = query.filter(AuditLog.host_id == host_id)
     if keyword:
-        like = f"%{keyword}%"
-        query = query.filter(AuditLog.action.ilike(like))
+        from app.core.sql_utils import like_contains
+
+        query = query.filter(AuditLog.action.ilike(like_contains(keyword), escape="\\"))
 
     total = query.count()
     logs = query.order_by(AuditLog.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
@@ -48,7 +50,7 @@ def list_audit_logs(
                 resource_id=log.resource_id,
                 host_id=log.host_id,
                 host_name=host.name if host else None,
-                detail=log.detail,
+                detail=sanitize_audit_detail(log.action, log.detail),
                 ip_address=log.ip_address,
                 created_at=log.created_at,
             )

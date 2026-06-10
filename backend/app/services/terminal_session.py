@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import time
 from threading import Thread
 
@@ -10,10 +11,16 @@ from app.models import AuditLog, Host
 from app.services.auth_engine import auth_engine
 from app.services.security import security_service
 from app.services.session_cast_recorder import SessionCastRecorder
-from app.services.ssh_host_keys import format_ssh_connect_error
+from app.services.ssh_host_keys import (
+    log_ssh_connect_error,
+    user_safe_ssh_connect_error,
+    user_safe_terminal_read_error,
+)
 from app.services.ssh_tunnel import close_ssh_client, open_ssh_client
 from app.services.terminal_guard import check_dangerous_command
 from app.services.terminal_session_registry import touch as touch_session_registry
+
+logger = logging.getLogger(__name__)
 
 
 class SpugSSHSession:
@@ -147,7 +154,8 @@ class SpugSSHSession:
                         break
                     time.sleep(0.01)
             except Exception as exc:
-                self._send_text(f"\r\n\x1b[31m读取输出异常: {exc}\x1b[0m\r\n")
+                logger.exception("WebTerminal read error host_id=%s user_id=%s", self.host.id, self.user_id)
+                self._send_text(f"\r\n\x1b[31m{user_safe_terminal_read_error()}\x1b[0m\r\n")
                 break
         self.close()
 
@@ -233,7 +241,8 @@ class SpugSSHSession:
             self._start_session_record()
             self._audit("terminal:connect", {"host": self.host.name, "session_id": self.session_record_id})
         except Exception as exc:
-            await self.close_with_message(f"连接主机失败: {format_ssh_connect_error(exc)}")
+            log_ssh_connect_error(exc, host_id=self.host.id, user_id=self.user_id)
+            await self.close_with_message(user_safe_ssh_connect_error(exc))
             return
 
         Thread(target=self.loop_read, daemon=True).start()

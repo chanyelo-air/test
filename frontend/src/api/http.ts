@@ -1,4 +1,5 @@
 import axios, { type AxiosError, type InternalAxiosRequestConfig } from 'axios'
+import { handleUnauthorized } from '@/utils/authSession'
 import { CSRF_HEADER, isUnsafeMethod, readCsrfCookie } from '@/utils/csrf'
 
 const api = axios.create({
@@ -74,9 +75,7 @@ api.interceptors.response.use(
     }
 
     if (error.response?.status === 401) {
-      if (!window.location.pathname.startsWith('/login')) {
-        window.location.href = '/login'
-      }
+      void handleUnauthorized()
     }
     return Promise.reject(error)
   },

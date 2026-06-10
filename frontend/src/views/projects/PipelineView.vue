@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ArrowRight, Promotion } from '@element-plus/icons-vue'
 import { pipelineApi, pipelineWsUrl, projectApi, type AppWithEnvs, type PipelineArtifactVersion, type PipelineRun } from '@/api'
+import { parsePipelineWsMessage } from '@/utils/pipelineWs'
 import { useAuthStore } from '@/stores/auth'
 import { useEnvDefinitionsStore } from '@/stores/envDefinitions'
 import { calcRunDurationSec, formatDurationSeconds, formatLocalDateTime } from '@/utils/datetime'
@@ -743,7 +744,8 @@ function connectWs(run: PipelineRun) {
   }
 
   ws.onmessage = async (ev) => {
-    const msg = JSON.parse(ev.data)
+    const msg = parsePipelineWsMessage(String(ev.data))
+    if (!msg) return
     if (msg.event === 'update') {
       const merged = { ...activeRun.value, ...msg.data } as PipelineRun
       activeRun.value = merged

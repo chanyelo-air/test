@@ -64,9 +64,8 @@ const SECTION_DESCRIPTIONS: Record<string, string> = {
   platform: '配置平台名称、Logo、登录页文案等全局展示信息。留空项将使用环境变量或系统默认值。',
   env: '定义环境标识与显示名称，供「任务配置」与「发布流水线」下拉选择使用。',
   infra: '配置数据库与 Redis。Redis 保存后立即用于发布锁；数据库变更需重启后端。',
-  celery:
-    '配置 Broker、Worker 并发数、容器副本数；保存后点「应用 Celery 配置」重启/扩容（需 backend 挂载 docker.sock）。副本数 2 = 2 个 celery 容器。',
-  security: '配置审计日志、会话录像保留天数及 Web 终端水印；保存后立即生效。',
+  celery: '用于异步执行发布与作业任务。',
+  security: '配置审计日志、会话录像保留天数、Web 终端水印及文件大小限制；保存后立即生效。',
   ldap: '配置 LDAP 登录，启用后用户可使用企业目录账号登录平台。',
   webhook: '配置发布审批 Webhook，需审批的发布触发后向企业微信、钉钉等推送验证码。',
   cmdb: '配置云主机自动同步间隔，并管理手动/自动同步规则（按顶栏当前项目隔离）。',
@@ -135,6 +134,13 @@ function intFieldMin(field: SystemSettingField): number {
       return 1
     case 'pipeline_approval_code_length':
       return 8
+    case 'sftp_max_read_kb':
+      return 64
+    case 'sftp_max_upload_mb':
+    case 'platform_logo_max_mb':
+      return 1
+    case 'http_max_body_mb':
+      return 8
     default:
       return 0
   }
@@ -151,6 +157,13 @@ function intFieldMax(field: SystemSettingField): number | undefined {
       return 1440
     case 'terminal_max_sessions_per_user':
       return 100
+    case 'sftp_max_read_kb':
+      return 10240
+    case 'sftp_max_upload_mb':
+    case 'http_max_body_mb':
+      return 102400
+    case 'platform_logo_max_mb':
+      return 20
     case 'pipeline_approval_code_length':
       return 12
     case 'celery_worker_concurrency':
@@ -166,7 +179,7 @@ async function applyCeleryConfig() {
   if (!canManage.value) return
   try {
     await ElMessageBox.confirm(
-      '将按当前保存的配置重启 Celery 容器；若副本数>1 会尝试 docker compose scale。进行中的任务可能中断，是否继续？',
+      '将按当前配置重启 Worker，进行中的任务可能中断，是否继续？',
       '应用 Celery 配置',
       { type: 'warning' },
     )
@@ -406,14 +419,6 @@ onMounted(async () => {
           style="margin-bottom: 16px"
         />
 
-        <el-alert
-          v-if="isSettingsSection && hasRestartFields && activeSection === 'celery'"
-          type="info"
-          :closable="false"
-          title="Celery Broker / Result Backend 变更需重启 backend 与 celery 容器后生效"
-          style="margin-bottom: 16px"
-        />
-
         <ProjectConfigPanel v-if="activeSection === 'projects'" />
 
         <el-form v-else-if="activeGroup" label-width="160px" class="settings-form">
@@ -465,48 +470,9 @@ onMounted(async () => {
                   {{ celeryStatus.running_container_count ?? 0 }} / {{ celeryStatus.worker_replicas }}
                 </el-tag>
               </el-descriptions-item>
-              <el-descriptions-item label="Docker" :span="2">
-                <span v-if="celeryStatus.deploy_diagnostics?.docker_usable">socket 可用</span>
-                <span v-else class="text-warn">socket 不可用 — 无法自动扩容</span>
-                <span v-if="celeryStatus.deploy_diagnostics?.compose_cli">
-                  · {{ celeryStatus.deploy_diagnostics.compose_cli }}
-                </span>
-                <span
-                  v-else-if="celeryStatus.deploy_diagnostics?.compose_cli_available === false"
-                  class="text-warn"
-                >
-                  · 无 compose CLI，需重建 backend 镜像
-                </span>
-                <span v-if="celeryStatus.deploy_diagnostics?.compose_project_dir">
-                  · 目录 {{ celeryStatus.deploy_diagnostics.compose_project_dir }}
-                </span>
-                <span
-                  v-if="celeryStatus.deploy_diagnostics?.compose_project_dir_exists === false"
-                  class="text-warn"
-                >
-                  · 未配置 CELERY_DEPLOY_HOST_DIR（须与宿主机绝对路径一致）
-                </span>
-                <span v-if="celeryStatus.deploy_diagnostics?.compose_env_exists === false" class="text-warn">
-                  · 缺少 .env
-                </span>
-              </el-descriptions-item>
-              <el-descriptions-item
-                v-if="celeryStatus.deploy_diagnostics?.containers?.length"
-                label="容器列表"
-                :span="2"
-              >
-                <span
-                  v-for="c in celeryStatus.deploy_diagnostics.containers"
-                  :key="c.id"
-                  class="worker-chip"
-                >
-                  {{ c.name }} ({{ c.status }})
-                </span>
-              </el-descriptions-item>
               <el-descriptions-item label="Worker 进程" :span="2">
                 <template v-if="celeryStatus.worker_online">
                   在线 {{ celeryStatus.worker_process_count }} 个
-                  <span v-for="w in celeryStatus.workers" :key="w.name" class="worker-chip">{{ w.name }}</span>
                 </template>
                 <span v-else>未响应</span>
               </el-descriptions-item>

@@ -80,6 +80,11 @@ def _drop_apps_legacy_approval_required() -> None:
 def run_light_migrations() -> None:
     """轻量迁移：为已有 SQLite/开发库补充新增列。"""
     inspector = inspect(engine)
+    if inspector.has_table("users"):
+        columns = {col["name"] for col in inspector.get_columns("users")}
+        if "token_version" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1"))
     if inspector.has_table("credentials"):
         columns = {col["name"] for col in inspector.get_columns("credentials")}
         if "encrypted_passphrase" not in columns:

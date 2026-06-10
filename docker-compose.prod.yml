@@ -1,4 +1,5 @@
 # 生产环境：Redis 密码、内部网络、不暴露 DB/Redis 端口
+# 容器安全基线（no-new-privileges / cap_drop / read_only）见 docs/部署文档.md §7.5
 # 注意：env_file 指向【项目根目录】.env，不是 backend/.env
 #   docker compose -f docker-compose.prod.yml up -d
 

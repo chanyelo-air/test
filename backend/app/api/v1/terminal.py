@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session, joinedload
 
@@ -13,6 +15,13 @@ from app.services.terminal_guard import list_dangerous_patterns
 from app.services.terminal_session import SpugSSHSession, get_connectable_hosts
 from app.services.terminal_session_registry import release as release_terminal_session
 from app.services.terminal_session_registry import try_acquire as acquire_terminal_session
+from app.services.terminal_connect_rate_limit import (
+    is_terminal_connect_allowed,
+    record_terminal_connect,
+)
+from app.services.ssh_host_keys import user_safe_terminal_session_error
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/terminal", tags=["WebTerminal"])
 # Spug 兼容路由: /api/v1/ws/ssh/{id}/
@@ -27,6 +36,13 @@ class TerminalHostOut(HostOut):
 async def _handle_ssh_websocket(websocket: WebSocket, host_id: int):
     # Spug 模式：先 accept，再鉴权并推送可读错误
     await websocket.accept()
+
+    client_host = websocket.client.host if websocket.client else None
+    client_ip = client_host or "unknown"
+    if not is_terminal_connect_allowed(client_ip):
+        await websocket.send_text("\r\n\x1b[31m终端连接过于频繁，请稍后再试。\x1b[0m\r\n")
+        await websocket.close()
+        return
 
     access_token = read_ws_access_token(websocket)
     if not access_token:
@@ -62,6 +78,12 @@ async def _handle_ssh_websocket(websocket: WebSocket, host_id: int):
             await websocket.send_text("\r\n\x1b[31m你无权登录该主机，请联系管理员授予 ssh_login 资产权限。\x1b[0m\r\n")
             await websocket.close()
             return
+
+        if not is_terminal_connect_allowed(client_ip, user.id):
+            await websocket.send_text("\r\n\x1b[31m终端连接过于频繁，请稍后再试。\x1b[0m\r\n")
+            await websocket.close()
+            return
+
         host = db.query(Host).filter(Host.id == host_id).first()
         if not host:
             await websocket.send_text("\r\n\x1b[31m未找到指定主机，请刷新页面重试。\x1b[0m\r\n")
@@ -74,7 +96,7 @@ async def _handle_ssh_websocket(websocket: WebSocket, host_id: int):
             await websocket.close()
             return
 
-        client_host = websocket.client.host if websocket.client else None
+        record_terminal_connect(client_ip, user.id)
         idle_minutes = int(get_cached("terminal_idle_timeout_minutes", db) or 0)
         idle_seconds = idle_minutes * 60 if idle_minutes > 0 else 0
         max_sessions = int(get_cached("terminal_max_sessions_per_user", db) or 0)
@@ -104,9 +126,14 @@ async def _handle_ssh_websocket(websocket: WebSocket, host_id: int):
             release_terminal_session(user.id, session_token)
     except WebSocketDisconnect:
         pass
-    except Exception as exc:
+    except Exception:
+        logger.exception(
+            "WebTerminal session error host_id=%s user_id=%s",
+            host_id,
+            user.id if user else None,
+        )
         try:
-            await websocket.send_text(f"\r\n\x1b[31m{exc}\x1b[0m\r\n")
+            await websocket.send_text(f"\r\n\x1b[31m{user_safe_terminal_session_error()}\x1b[0m\r\n")
         except Exception:
             pass
     finally:

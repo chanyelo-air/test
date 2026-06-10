@@ -977,6 +977,10 @@ export interface PlatformBranding {
   logo_abbr: string
   logo_url?: string | null
   terminal_watermark_enabled?: boolean
+  sftp_max_upload_mb?: number
+  sftp_max_read_kb?: number
+  platform_logo_max_mb?: number
+  http_max_body_mb?: number
 }
 
 export const settingsApi = {

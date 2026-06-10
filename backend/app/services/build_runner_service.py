@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import platform
 import re
@@ -23,15 +25,107 @@ from app.services.pipeline_run_control import (
 )
 
 from app.core.config import settings
+from app.core.shell_safety import (
+    assert_docker_image_ref,
+    build_docker_rm_command,
+    build_docker_run_command,
+    split_docker_extra_args,
+)
+
+_SCRIPT_SECRET_ENV_KEYS = frozenset({
+    "REGISTRY_PASSWORD",
+    "registry_password",
+})
+_SUBPROCESS_UTF8 = {"encoding": "utf-8", "errors": "replace"}
+
+
+def _env_for_shell_export(env: dict[str, str]) -> dict[str, str]:
+    return {k: v for k, v in env.items() if k not in _SCRIPT_SECRET_ENV_KEYS}
+
+
+def _registry_credentials(env: dict[str, str]) -> tuple[str, str, str] | None:
+    host = (env.get("REGISTRY_HOST") or "").strip()
+    user = (env.get("REGISTRY_USERNAME") or "").strip()
+    password = (env.get("REGISTRY_PASSWORD") or "").strip()
+    if not host or not user or not password:
+        return None
+    return host, user, password
+
+
+def _write_docker_registry_config(cwd: Path, env: dict[str, str]) -> Path | None:
+    """写入 workspace 内 Docker 认证（编译容器经 docker.sock push 时读取 DOCKER_CONFIG）。"""
+    creds = _registry_credentials(env)
+    if not creds:
+        return None
+    host, user, password = creds
+    cfg_dir = cwd / ".ops-registry"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = cfg_dir / "config.json"
+    auth = base64.b64encode(f"{user}:{password}".encode()).decode()
+    auths: dict[str, dict[str, str]] = {host: {"auth": auth}}
+    if not host.startswith("http"):
+        auths[f"https://{host}"] = {"auth": auth}
+        auths[f"http://{host}"] = {"auth": auth}
+    cfg_path.write_text(json.dumps({"auths": auths}), encoding="utf-8")
+    cfg_path.chmod(0o600)
+    return cfg_dir
+
+
+def _docker_registry_login(
+    env: dict[str, str],
+    *,
+    docker_bin: str,
+    on_line: Callable[[str], None] | None = None,
+    label: str = "",
+) -> tuple[int, str, str]:
+    """Worker 侧 docker login（密码不经 shell 脚本，避免 -x 泄露）。"""
+    creds = _registry_credentials(env)
+    if not creds:
+        msg = "脚本含 docker pull/push/login，但任务环境未绑定镜像仓库或缺少用户名/密码"
+        if on_line:
+            on_line(f"ERROR: {msg}")
+        return 1, "", msg + "\n"
+    host, user, password = creds
+    proc = subprocess.run(
+        [docker_bin, "login", f"--username={user}", "--password-stdin", host],
+        input=password,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        **_SUBPROCESS_UTF8,
+    )
+    detail = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    if proc.returncode != 0:
+        msg = detail or "docker login 失败"
+        if on_line:
+            on_line(f"ERROR: {msg}")
+        return proc.returncode, detail, msg + "\n"
+    return 0, "", ""
+
+
+def _script_needs_registry_login(script: str) -> bool:
+    return bool(re.search(r"\bdocker\s+(pull|push|login)\b", script, re.IGNORECASE))
+
+
+def _strip_script_docker_login(script: str) -> str:
+    """移除脚本中的 docker login（由平台在 Worker/远程主机侧完成，避免非 TTY 交互登录）。"""
+    kept: list[str] = []
+    for line in script.splitlines():
+        if re.search(r"\bdocker\s+login\b", line, re.IGNORECASE):
+            continue
+        if re.search(r"\|\s*docker\s+login\b", line, re.IGNORECASE):
+            continue
+        kept.append(line)
+    body = "\n".join(kept).strip()
+    return f"{body}\n" if body else ""
+
 
 RUNTIME_ROOT = Path(__file__).resolve().parent.parent.parent / "data" / "runtimes"
 BUILD_ROOT = Path(__file__).resolve().parent.parent.parent / "data" / "builds"
 CONTAINER_DATA_ROOT = Path(__file__).resolve().parent.parent.parent / "data"
 
 # Git / bash 等通常为 UTF-8；中文 Windows 上 PowerShell 控制台输出为 GBK(cp936)
-_SUBPROCESS_UTF8 = {"encoding": "utf-8", "errors": "replace"}
-
-
 def _subprocess_console_text() -> dict[str, str]:
     if _is_windows():
         import locale
@@ -77,6 +171,30 @@ def _find_bash_executable() -> str | None:
         if path and Path(path).is_file():
             return path
     return shutil.which("bash")
+
+
+def _run_argv(
+    argv: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    timeout: int = 3600,
+) -> tuple[int, str, str]:
+    merged = os.environ.copy()
+    if env:
+        merged.update(env)
+    proc = subprocess.run(
+        argv,
+        shell=False,
+        cwd=str(cwd) if cwd else None,
+        env=merged,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        **_SUBPROCESS_UTF8,
+    )
+    return proc.returncode, proc.stdout or "", proc.stderr or ""
 
 
 def _run(cmd: str, *, cwd: Path | None = None, env: dict[str, str] | None = None, timeout: int = 3600):
@@ -323,13 +441,14 @@ def build_script_context(
 ) -> dict[str, str]:
     git_tag = ref if ref_type == "tag" else ""
     branch = ref if ref_type == "branch" else ""
-    # {tag} / $TAG：Git Tag 优先，否则用 ref（分支名或手动输入的版本号）
+    # {tag} / $TAG：Git Tag 优先，否则用 ref（分支名或版本号）；$GIT_TAG 仅 Git Tag（分支发布时为空）
     tag_or_ref = git_tag or ref
     image_tag = f"{tag_or_ref}.{build_id}" if tag_or_ref and build_id else tag_or_ref or build_id
     return {
         "{build_id}": build_id,
         "{build_number}": build_number or build_id,
         "{ref}": ref,
+        "{git_tag}": git_tag,
         "{tag}": tag_or_ref,
         "{branch}": branch,
         "{image_tag}": image_tag,
@@ -345,6 +464,7 @@ def build_script_context(
 
 def script_env(context: dict[str, str]) -> dict[str, str]:
     ref = context.get("{ref}", "")
+    git_tag = context.get("{git_tag}", "")
     tag = context.get("{tag}", "") or ref
     build_id = context.get("{build_id}", "")
     image_tag = context.get("{image_tag}", "") or (f"{tag}.{build_id}" if tag and build_id else tag or build_id)
@@ -353,6 +473,7 @@ def script_env(context: dict[str, str]) -> dict[str, str]:
         "BUILD_NUMBER": context.get("{build_number}", build_id),
         "DEPLOY_REF": ref,
         "DEPLOY_TAG": context.get("{tag}", "") or ref,
+        "GIT_TAG": git_tag,
         "DEPLOY_BRANCH": context.get("{branch}", ""),
         "APP_NAME": context.get("{app_name}", ""),
         "ENV_NAME": context.get("{env_name}", ""),
@@ -365,11 +486,14 @@ def script_env(context: dict[str, str]) -> dict[str, str]:
         "IMAGE_TAG": image_tag,
         "TAG": tag,
         "REF": ref,
+        "VERSION": ref,
         # Jenkins / PowerShell 兼容（$env:tag、$env:build_id）
+        "git_tag": git_tag,
         "tag": tag,
         "build_id": build_id,
         "ref": ref,
         "image_tag": image_tag,
+        "version": ref,
     }
 
 
@@ -399,7 +523,7 @@ def ensure_runtime(language: str, version: str, auto_install: bool) -> tuple[dic
             env_patch["GOROOT"] = str(goroot)
             env_patch["PATH"] = f"{goroot / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
         else:
-            code, out, err = _run("go version")
+            code, out, err = _run_argv(["go", "version"])
             logs.append(out + err)
             if code != 0:
                 raise RuntimeError("未找到 Go，请启用自动安装或手动安装")
@@ -415,7 +539,7 @@ def ensure_runtime(language: str, version: str, auto_install: bool) -> tuple[dic
         if node_bin.exists():
             env_patch["PATH"] = f"{runtime_dir / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
         else:
-            code, out, err = _run("node -v")
+            code, out, err = _run_argv(["node", "-v"])
             logs.append(out + err)
             if code != 0:
                 raise RuntimeError("未找到 Node.js，请启用自动安装或手动安装")
@@ -438,7 +562,7 @@ def ensure_runtime(language: str, version: str, auto_install: bool) -> tuple[dic
                 f"sudo apt-get update && sudo apt-get install -y openjdk-{ver}-jdk", timeout=900
             )
             logs.append(out + err)
-        code, out, err = _run("java -version")
+        code, out, err = _run_argv(["java", "-version"])
         logs.append(out + err)
         if code != 0:
             raise RuntimeError("未找到 Java，请启用自动安装或手动安装")
@@ -451,15 +575,15 @@ def _install_go(version: str, dest: Path, plat: dict[str, str]) -> tuple[int, st
         arch = "amd64" if plat["arch"] in ("x86_64", "amd64") else "arm64"
         url = f"https://go.dev/dl/go{version}.linux-{arch}.tar.gz"
         tmp = dest / "go.tgz"
-        code, out, err = _run(f"curl -fsSL {shlex.quote(url)} -o {shlex.quote(str(tmp))}")
+        code, out, err = _run_argv(["curl", "-fsSL", url, "-o", str(tmp)])
         if code != 0:
             return code, out, err
-        return _run(f"tar -C {shlex.quote(str(dest))} -xzf {shlex.quote(str(tmp))}")
+        return _run_argv(["tar", "-C", str(dest), "-xzf", str(tmp)])
     if plat["os"] == "windows":
         arch = "amd64" if plat["arch"] in ("x86_64", "amd64", "amd64") else "arm64"
         url = f"https://go.dev/dl/go{version}.windows-{arch}.zip"
         tmp = dest / "go.zip"
-        code, out, err = _run(f"curl -fsSL {shlex.quote(url)} -o {shlex.quote(str(tmp))}")
+        code, out, err = _run_argv(["curl", "-fsSL", url, "-o", str(tmp)])
         if code != 0:
             return code, out, err
         return _run(f"powershell -NoProfile -Command \"Expand-Archive -Force '{tmp}' '{dest}'\"")
@@ -471,16 +595,16 @@ def _install_node(version: str, dest: Path, plat: dict[str, str]) -> tuple[int, 
         arch = "x64" if plat["arch"] in ("x86_64", "amd64") else "arm64"
         url = f"https://nodejs.org/dist/v{version}.0/node-v{version}.0-linux-{arch}.tar.xz"
         tmp = dest / "node.txz"
-        code, out, err = _run(f"curl -fsSL {shlex.quote(url)} -o {shlex.quote(str(tmp))}")
+        code, out, err = _run_argv(["curl", "-fsSL", url, "-o", str(tmp)])
         if code != 0:
             return code, out, err
         dest.mkdir(parents=True, exist_ok=True)
-        return _run(f"tar -xJf {shlex.quote(str(tmp))} -C {shlex.quote(str(dest))} --strip-components=1")
+        return _run_argv(["tar", "-xJf", str(tmp), "-C", str(dest), "--strip-components=1"])
     if plat["os"] == "windows":
         arch = "x64" if plat["arch"] in ("x86_64", "amd64") else "arm64"
         url = f"https://nodejs.org/dist/v{version}.0/node-v{version}.0-win-{arch}.zip"
         tmp = dest / "node.zip"
-        code, out, err = _run(f"curl -fsSL {shlex.quote(url)} -o {shlex.quote(str(tmp))}")
+        code, out, err = _run_argv(["curl", "-fsSL", url, "-o", str(tmp)])
         if code != 0:
             return code, out, err
         dest.mkdir(parents=True, exist_ok=True)
@@ -569,6 +693,9 @@ def git_head_sha(workdir: Path) -> str | None:
         return None
     sha = (out or err).strip().splitlines()[-1] if (out or err).strip() else ""
     return sha[:64] if sha else None
+
+
+def _looks_like_powershell(script: str) -> bool:
     if re.search(r"\$env:", script):
         return True
     if re.search(r"\bRemove-Item\b", script):
@@ -591,7 +718,7 @@ def _find_powershell_executable() -> str | None:
 
 def _powershell_env_preamble(env: dict[str, str]) -> str:
     lines: list[str] = []
-    for key, val in env.items():
+    for key, val in _env_for_shell_export(env).items():
         escaped = str(val).replace("'", "''")
         lines.append(f"$env:{key} = '{escaped}'")
     return "\n".join(lines) + ("\n" if lines else "")
@@ -632,10 +759,7 @@ def run_powershell_script(
                 tmp.write("\n")
             script_path = tmp.name
 
-        cmd = f"{ps} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {script_path}"
         argv = [ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script_path]
-        if on_line:
-            on_line(f"[{label}] $ {cmd}")
         return _run_argv_stream(
             argv,
             cwd=cwd,
@@ -683,8 +807,8 @@ def run_shell_script(
             newline="\n",
         ) as tmp:
             tmp.write("#!/usr/bin/env bash\n")
-            tmp.write("set -xe\n")
-            for key, val in env.items():
+            tmp.write("set -e\n")
+            for key, val in _env_for_shell_export(env).items():
                 tmp.write(f"export {key}={shlex.quote(val)}\n")
             tmp.write(script)
             if not script.endswith("\n"):
@@ -692,10 +816,7 @@ def run_shell_script(
             script_path = tmp.name
 
         bash_bin = bash or "bash"
-        cmd = f"{bash_bin} -xe {script_path}"
-        argv = [bash_bin, "-xe", script_path]
-        if on_line:
-            on_line(f"[{label}] $ {cmd}")
+        argv = [bash_bin, script_path]
         if on_line:
             return _run_argv_stream(argv, cwd=cwd, env=env, on_line=on_line, run_id=run_id)
         code, out, err = _run_argv_stream(argv, cwd=cwd, env=env, on_line=None, run_id=run_id)
@@ -718,9 +839,9 @@ def run_build_script(
     run_id: int | None = None,
 ) -> tuple[int, str, str]:
     needs_docker = bool(re.search(r"\bdocker\b", script, re.IGNORECASE))
+    docker_bin = shutil.which("docker") or ""
     if needs_docker:
         label = workspace_label or cwd.name
-        docker_bin = shutil.which("docker")
         if not docker_bin:
             msg = (
                 "Worker 未找到 docker 命令：请重建 backend/celery 镜像（Dockerfile 已内置 docker CLI），"
@@ -734,8 +855,16 @@ def run_build_script(
             if on_line:
                 on_line(f"ERROR: {daemon_err}")
             return 125, "", daemon_err + "\n"
-        if on_line:
-            on_line(f"[{label}] docker: Worker 已就绪 ({docker_bin})")
+        if _script_needs_registry_login(script):
+            code, out, err = _docker_registry_login(
+                env,
+                docker_bin=docker_bin,
+                on_line=on_line,
+                label=workspace_label or cwd.name,
+            )
+            if code != 0:
+                return code, out, err
+            script = _strip_script_docker_login(script)
     if _is_windows() and (_looks_like_powershell(script) or not _find_bash_executable()):
         return run_powershell_script(
             script,
@@ -905,7 +1034,6 @@ def _docker_script_bootstrap(container_workdir: str) -> str:
         f'  ls -la "{ops_dir}" 2>&1 || true\n'
         "  exit 127\n"
         "fi\n"
-        "docker version\n"
     )
 
 
@@ -920,7 +1048,7 @@ def _check_docker_daemon(docker_bin: str) -> str | None:
             "volumes: [/var/run/docker.sock:/var/run/docker.sock]，并设置 DOCKER_GID，然后执行 "
             "docker compose -f docker-compose.prod.yml up -d --force-recreate backend celery"
         )
-    code, out, err = _run(f"{shlex.quote(docker_bin)} info", timeout=15)
+    code, out, err = _run_argv([docker_bin, "info"], timeout=15)
     if code == 0:
         return None
     detail = (err or out or "").strip()
@@ -938,9 +1066,7 @@ def _validate_container_image(image: str) -> str:
         raise ValueError("编译镜像不能为空")
     if len(name) > 256:
         raise ValueError("编译镜像名称过长")
-    if " " in name or "\n" in name:
-        raise ValueError("编译镜像名称不能包含空白字符")
-    return name
+    return assert_docker_image_ref(name)
 
 
 def run_build_script_in_container(
@@ -983,6 +1109,17 @@ def run_build_script_in_container(
 
     cwd.mkdir(parents=True, exist_ok=True)
     script = script.replace("\r\n", "\n").replace("\r", "\n")
+    registry_docker_config = ""
+    needs_registry_config = False
+    if needs_docker and _script_needs_registry_login(script):
+        cfg_dir = _write_docker_registry_config(cwd, env)
+        if not cfg_dir:
+            msg = "脚本含 docker pull/push/login，但任务环境未绑定镜像仓库或缺少用户名/密码"
+            if on_line:
+                on_line(f"ERROR: {msg}")
+            return 1, "", msg + "\n"
+        script = _strip_script_docker_login(script)
+        needs_registry_config = True
     try:
         vol_args, container_workdir, mount_label = _resolve_docker_workspace(cwd)
     except RuntimeError as exc:
@@ -990,6 +1127,10 @@ def run_build_script_in_container(
         if on_line:
             on_line(f"ERROR: {msg}")
         return 125, "", msg + "\n"
+    if needs_registry_config:
+        registry_docker_config = (
+            f'export DOCKER_CONFIG="{container_workdir.rstrip("/")}/.ops-registry"\n'
+        )
 
     docker_run_args: list[str] = []
     docker_bootstrap = ""
@@ -1002,18 +1143,16 @@ def run_build_script_in_container(
                 on_line(f"ERROR: {msg}")
             return 125, "", msg + "\n"
         docker_run_args = _compile_container_docker_sock_args()
-        docker_bootstrap = _docker_script_bootstrap(container_workdir)
-        if on_line:
-            on_line(
-                f"[{label}] docker: CLI 已写入 workspace/.ops-docker ({cli_path.name})，"
-                f"容器内 PATH={container_workdir}/.ops-docker"
-            )
+        docker_bootstrap = _docker_script_bootstrap(container_workdir) + registry_docker_config
 
     script_text = (
         "#!/bin/sh\n"
-        "set -eu\n"
+        "set -e\n"
         + docker_bootstrap
-        + "".join(f"export {key}={shlex.quote(val)}\n" for key, val in env.items())
+        + "".join(
+            f"export {key}={shlex.quote(val)}\n"
+            for key, val in _env_for_shell_export(env).items()
+        )
         + script
         + ("" if script.endswith("\n") else "\n")
     )
@@ -1028,18 +1167,10 @@ def run_build_script_in_container(
         remove_compile_container(run_id)
         argv.extend(["--name", container_name])
     argv.extend([*vol_args, *docker_run_args, "-w", container_workdir])
-    for key, val in env.items():
+    for key, val in _env_for_shell_export(env).items():
         argv.extend(["-e", f"{key}={val}"])
     argv.extend([image, "-s"])
-    cmd_display = " ".join(shlex.quote(a) for a in argv) + " <<'SCRIPT'"
     try:
-        if on_line:
-            on_line(f"[{label}] $ {cmd_display}")
-            on_line(f"[{label}] workspace mount: {mount_label}")
-            if container_name:
-                on_line(f"[{label}] compile container: {container_name}")
-            if needs_docker:
-                on_line(f"[{label}] docker: socket 已挂载到编译容器")
         code, out, err = _run_docker_script_stream(
             argv,
             script_text,
@@ -1170,16 +1301,19 @@ def _resolve_artifact_path(workdir: Path, binary_path: str) -> Path | None:
 
 
 def docker_build_and_tag(workdir: Path, image: str) -> tuple[int, str, str]:
-    return _run(f"docker build -t {shlex.quote(image)} .", cwd=workdir)
+    image = assert_docker_image_ref(image)
+    return _run_argv(["docker", "build", "-t", image, "."], cwd=workdir)
 
 
 def docker_push(image: str) -> tuple[int, str, str]:
-    return _run(f"docker push {shlex.quote(image)}")
+    image = assert_docker_image_ref(image)
+    return _run_argv(["docker", "push", image])
 
 
 def docker_run_local(app_name: str, image: str, run_options: str) -> tuple[int, str, str]:
-    cmd = (
-        f"docker rm -f {shlex.quote(app_name)} 2>nul || docker rm -f {shlex.quote(app_name)} 2>/dev/null || true; "
-        f"docker run -d --name {shlex.quote(app_name)} {run_options} {shlex.quote(image)}"
-    )
-    return _run(cmd)
+    extra = split_docker_extra_args(run_options)
+    rm_part = build_docker_rm_command(app_name)
+    run_part = build_docker_run_command(app_name, image, extra)
+    if _is_windows():
+        return _run(f"{rm_part.replace('2>/dev/null || true', '2>nul')}; {run_part}")
+    return _run(f"{rm_part}; {run_part}")

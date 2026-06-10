@@ -7,6 +7,7 @@ from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models import Role, User
 from app.services.project_scope import resolve_project_id
+from app.services.token_version_service import verify_token_payload_for_user
 
 security = HTTPBearer(auto_error=False)
 
@@ -36,6 +37,11 @@ def get_current_user(
     )
     if not user:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户不存在或已禁用")
+    if not verify_token_payload_for_user(payload, user):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录已失效，请重新登录",
+        )
     return user
 
 

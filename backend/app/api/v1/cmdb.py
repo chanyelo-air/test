@@ -43,6 +43,9 @@ from app.services.host_probe_service import HOST_PROBE_METHOD, probe_host, probe
 from app.services.project_scope import get_project_host, get_project_node, list_cmdb_node_options
 from app.services.ssh_key import load_private_key, validate_private_key
 
+CMDB_IMPORT_MAX_BYTES = 5 * 1024 * 1024
+XLSX_MAGIC = b"PK\x03\x04"
+
 router = APIRouter(prefix="/cmdb", tags=["CMDB"])
 
 
@@ -609,9 +612,13 @@ async def import_hosts(
     _: object = Depends(require_permission("cmdb:manage")),
 ):
     get_project_node(db, project_id, node_id)
-    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xls")):
+    if not file.filename or not file.filename.lower().endswith(".xlsx"):
         raise HTTPException(status_code=400, detail="请上传 .xlsx 文件")
     data = await file.read()
+    if len(data) > CMDB_IMPORT_MAX_BYTES:
+        raise HTTPException(status_code=400, detail="Excel 文件过大，请控制在 5MB 以内")
+    if len(data) < 4 or data[:4] != XLSX_MAGIC:
+        raise HTTPException(status_code=400, detail="文件不是有效的 .xlsx 格式")
     try:
         return import_hosts_excel(db, data, node_id)
     except CmdbServiceError as exc:

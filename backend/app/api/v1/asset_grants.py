@@ -3,9 +3,10 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
+from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.middleware.permissions import require_permission
-from app.models import AssetGrant, GranteeType, GrantTargetType, Project
+from app.models import AssetGrant, GranteeType, GrantTargetType, Project, User
 from app.schemas import (
     AssetGrantBatchCreate,
     AssetGrantCreate,
@@ -20,8 +21,10 @@ from app.services.asset_grants import (
     enrich_grant,
     list_grant_resources,
     normalize_allow_actions,
+    resolve_grant_project_id,
     validate_grant_payload,
 )
+from app.services.auth_engine import auth_engine
 
 router = APIRouter(prefix="/cmdb", tags=["CMDB"])
 
@@ -121,11 +124,17 @@ def create_asset_grant(
 def delete_asset_grant(
     grant_id: int,
     db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
     _: object = Depends(require_permission("asset_grant:manage")),
 ):
     grant = db.query(AssetGrant).filter(AssetGrant.id == grant_id).first()
     if not grant:
         raise HTTPException(status_code=404, detail="授权记录不存在")
+    if not user.is_superuser:
+        project_id = resolve_grant_project_id(db, grant)
+        accessible = auth_engine.accessible_project_ids(db, user)
+        if accessible is not None and (project_id is None or project_id not in accessible):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="无权删除该项目的授权")
     db.delete(grant)
     db.commit()
     return MessageOut(message="已删除")

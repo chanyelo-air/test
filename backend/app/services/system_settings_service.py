@@ -74,6 +74,10 @@ DEFAULTS: dict[str, Any] = {
     "host_probe_enabled": True,
     "host_probe_interval_minutes": 5,
     "host_probe_timeout_seconds": 5,
+    "sftp_max_upload_mb": 8192,
+    "sftp_max_read_kb": 512,
+    "platform_logo_max_mb": 2,
+    "http_max_body_mb": 64,
 }
 
 BRANDING_LOGO_API_PATH = "/api/v1/system/branding/logo"
@@ -123,19 +127,13 @@ SETTING_GROUPS: list[dict[str, Any]] = [
         "title": "Celery 任务队列",
         "fields": [
             {"key": "celery_broker_url", "label": "Celery Broker", "restart_required": True, "secret": True,
-             "placeholder": "留空表示不修改",
-             "hint": "示例: redis://:password@host:6379/1；留空则使用上方 Redis 地址"},
+             "placeholder": "留空表示不修改"},
             {"key": "celery_result_backend", "label": "Celery Result Backend", "restart_required": True, "secret": True,
-             "placeholder": "留空表示不修改",
-             "hint": "示例: redis://:password@host:6379/2；留空则与 Broker 相同"},
-            {"key": "pipeline_use_celery", "label": "启用 Celery 异步任务", "type": "bool",
-             "hint": "开启后发布/作业优先投递 Celery Worker；关闭则始终在 Backend 本地线程执行"},
-            {"key": "pipeline_celery_fallback_local", "label": "Worker 不可用时回退本地线程", "type": "bool",
-             "hint": "仅当 Broker 不可用或 Worker 未响应时生效；关闭后任务保持排队等待 Worker，不会自动改本地线程"},
-            {"key": "celery_worker_concurrency", "label": "Worker 并发数（每容器）", "type": "int",
-             "hint": "保存后写入持久化配置；backend 启动约 10s 内自动应用到 Celery 容器，也可点「应用 Celery 配置」立即生效"},
-            {"key": "celery_worker_replicas", "label": "Worker 容器副本数", "type": "int",
-             "hint": "compose 重启后 backend 会自动 scale 到该副本数（需 docker.sock）；保存后亦可点「应用 Celery 配置」立即生效"},
+             "placeholder": "留空表示不修改"},
+            {"key": "pipeline_use_celery", "label": "启用 Celery 异步任务", "type": "bool"},
+            {"key": "pipeline_celery_fallback_local", "label": "Worker 不可用时回退本地线程", "type": "bool"},
+            {"key": "celery_worker_concurrency", "label": "Worker 并发数（每容器）", "type": "int"},
+            {"key": "celery_worker_replicas", "label": "Worker 容器副本数", "type": "int"},
         ],
     },
     {
@@ -156,6 +154,18 @@ SETTING_GROUPS: list[dict[str, Any]] = [
             {"key": "terminal_max_sessions_per_user", "label": "单用户并发会话上限", "type": "int",
              "placeholder": "0 表示不限制",
              "hint": "同一账号同时打开的 WebSSH 连接数上限；0 表示不限制。多标签/多窗口各计 1 个会话"},
+            {"key": "sftp_max_upload_mb", "label": "SFTP 单文件上传上限（MB）", "type": "int",
+             "placeholder": "8192",
+             "hint": "Web SFTP 单个文件最大体积；8192 = 8GB。保存后立即生效"},
+            {"key": "sftp_max_read_kb", "label": "SFTP 文本预览上限（KB）", "type": "int",
+             "placeholder": "512",
+             "hint": "在线查看远程文本文件的大小上限，超出请下载"},
+            {"key": "platform_logo_max_mb", "label": "平台 Logo 大小上限（MB）", "type": "int",
+             "placeholder": "2",
+             "hint": "上传 Logo 时的文件大小限制"},
+            {"key": "http_max_body_mb", "label": "HTTP 请求体上限（MB）", "type": "int",
+             "placeholder": "64",
+             "hint": "Nginx client_max_body_size 建议与此一致；修改后需重建 frontend 镜像"},
         ],
     },
     {
@@ -349,6 +359,14 @@ def _coerce_value(key: str, raw: Any, field_type: str = "str") -> Any:
             return max(1, min(val, 32))
         if key == "celery_worker_replicas":
             return max(1, min(val, 8))
+        if key == "sftp_max_upload_mb":
+            return max(1, min(val, 102400))
+        if key == "sftp_max_read_kb":
+            return max(64, min(val, 10240))
+        if key == "platform_logo_max_mb":
+            return max(1, min(val, 20))
+        if key == "http_max_body_mb":
+            return max(8, min(val, 10240))
         return val
     return str(raw).strip() if isinstance(raw, str) else raw
 
@@ -520,6 +538,13 @@ def update_settings(db: Session, values: dict[str, Any]) -> dict[str, Any]:
             continue
 
         coerced = _coerce_value(key, incoming, meta.get("type", "str"))
+        if key == "platform_logo_url":
+            from app.services.branding_url_safety import BrandingUrlError, sanitize_public_logo_url
+
+            try:
+                coerced = sanitize_public_logo_url(str(coerced or "").strip()) or ""
+            except BrandingUrlError as exc:
+                raise ValueError(str(exc)) from exc
         if key == "pipeline_approval_webhook_url" and coerced:
             from app.core.url_safety import UnsafeUrlError, assert_safe_webhook_url
 
@@ -656,11 +681,17 @@ def get_platform_branding(db: Session) -> dict[str, str]:
     logo_abbr = _resolve_logo_abbr(name, logo_cfg)
 
     from app.services.platform_branding_service import branding_logo_public_url
+    from app.services.file_limits_service import file_limits_payload
 
     logo_url = branding_logo_public_url()
     if not logo_url:
         stored = str(get_cached("platform_logo_url", db) or "").strip()
-        logo_url = stored or None
+        try:
+            from app.services.branding_url_safety import BrandingUrlError, sanitize_public_logo_url
+
+            logo_url = sanitize_public_logo_url(stored) if stored else None
+        except BrandingUrlError:
+            logo_url = None
 
     return {
         "name": name,
@@ -669,4 +700,5 @@ def get_platform_branding(db: Session) -> dict[str, str]:
         "logo_abbr": logo_abbr,
         "logo_url": logo_url,
         "terminal_watermark_enabled": bool(get_cached("terminal_watermark_enabled", db)),
+        **file_limits_payload(db),
     }

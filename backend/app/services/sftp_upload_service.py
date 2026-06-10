@@ -12,14 +12,13 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from app.models import Host
+from app.services.file_limits_service import sftp_max_upload_bytes, sftp_max_upload_mb
 from app.services.sftp_service import join_remote_path, normalize_remote_path, sftp_service
 
 UPLOAD_ROOT = Path(__file__).resolve().parent.parent.parent / "data" / "sftp_uploads"
 CHUNK_SIZE = 4 * 1024 * 1024
 MIN_CHUNKED_BYTES = 5 * 1024 * 1024
 UPLOAD_TTL_SECONDS = 24 * 3600
-MAX_FILE_BYTES = 8 * 1024 * 1024 * 1024  # 8GB
-
 _lock_guard = threading.Lock()
 _upload_locks: dict[str, threading.Lock] = {}
 
@@ -124,11 +123,13 @@ def init_upload(
     total_size: int,
     *,
     resume_upload_id: str | None = None,
+    db: Session | None = None,
 ) -> dict:
     if total_size <= 0:
         raise SftpUploadError("文件大小无效")
-    if total_size > MAX_FILE_BYTES:
-        raise SftpUploadError(f"文件超过上限 {MAX_FILE_BYTES // (1024 * 1024 * 1024)}GB")
+    max_bytes = sftp_max_upload_bytes(db)
+    if total_size > max_bytes:
+        raise SftpUploadError(f"文件超过上限 {sftp_max_upload_mb(db)}MB")
 
     safe_name = os.path.basename(filename.replace("\\", "/"))
     if not safe_name:

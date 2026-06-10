@@ -18,6 +18,7 @@ def generate_csrf_token() -> str:
 
 def set_csrf_cookie(response: Response, token: str | None = None) -> str:
     value = token or generate_csrf_token()
+    # 不设置 domain，限制为当前 Host，降低子域名接管导致的 CSRF 风险
     response.set_cookie(
         key=CSRF_COOKIE,
         value=value,

@@ -22,6 +22,7 @@ from app.schemas import (
     SftpWrite,
 )
 from app.services.auth_engine import auth_engine
+from app.services.file_limits_service import sftp_max_upload_bytes, sftp_max_upload_mb
 from app.services.sftp_service import join_remote_path, normalize_remote_path, sftp_service
 from app.services.sftp_upload_service import (
     SftpUploadError,
@@ -201,6 +202,12 @@ async def upload_file(
     tmp_path = None
     try:
         content = await file.read()
+        max_bytes = sftp_max_upload_bytes(db)
+        if len(content) > max_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail=f"文件超过上限 {sftp_max_upload_mb(db)}MB",
+            )
         with tempfile.NamedTemporaryFile(delete=False) as tmp:
             tmp.write(content)
             tmp_path = tmp.name
@@ -235,6 +242,7 @@ def create_upload_session(
             body.filename,
             body.total_size,
             resume_upload_id=body.upload_id,
+            db=db,
         )
     except SftpUploadError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
