@@ -1006,6 +1006,7 @@ export interface PlatformBranding {
   tagline: string
   logo_abbr: string
   logo_url?: string | null
+  timezone?: string
   terminal_watermark_enabled?: boolean
   sftp_max_upload_mb?: number
   sftp_max_read_kb?: number

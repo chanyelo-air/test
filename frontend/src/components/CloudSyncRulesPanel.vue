@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { cmdbApi, type CloudSyncRule, type CloudSyncRulePayload } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useProjectStore } from '@/stores/project'
+import { formatLocalDateTime } from '@/utils/datetime'
 
 const props = defineProps<{ disabled?: boolean }>()
 
@@ -186,8 +187,7 @@ async function runRule(rule: CloudSyncRule) {
 }
 
 function formatSyncTime(value?: string) {
-  if (!value) return '-'
-  return new Date(value).toLocaleString()
+  return formatLocalDateTime(value)
 }
 
 watch(

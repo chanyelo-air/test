@@ -40,6 +40,7 @@ DEFAULTS: dict[str, Any] = {
     "platform_tagline": "",
     "platform_logo_url": "",
     "platform_logo_abbr": "",
+    "platform_timezone": "Asia/Shanghai",
     "database_url": "sqlite:///./data/opsplatform.db",
     "redis_url": "",
     "celery_broker_url": "",
@@ -97,6 +98,19 @@ SETTING_GROUPS: list[dict[str, Any]] = [
              "hint": "登录页品牌区主标题下方的描述"},
             {"key": "platform_logo_abbr", "label": "文字图标", "placeholder": "留空自动取名称前两字",
              "hint": "未上传 Logo 时，在侧边栏与登录页显示的文字缩写，最多 4 个字符"},
+            {"key": "platform_timezone", "label": "系统时区", "type": "select",
+             "options": [
+                 "Asia/Shanghai",
+                 "Asia/Hong_Kong",
+                 "Asia/Taipei",
+                 "Asia/Tokyo",
+                 "Asia/Singapore",
+                 "UTC",
+                 "Europe/London",
+                 "America/New_York",
+                 "America/Los_Angeles",
+             ],
+             "hint": "Webhook 通知与 Web 界面时间展示；数据库存储仍为 UTC（IANA 时区名）"},
         ],
     },
     {
@@ -552,6 +566,10 @@ def update_settings(db: Session, values: dict[str, Any]) -> dict[str, Any]:
                 coerced = assert_safe_webhook_url(str(coerced))
             except UnsafeUrlError as exc:
                 raise ValueError(str(exc)) from exc
+        if key == "platform_timezone":
+            from app.services.job_schedule_service import validate_timezone
+
+            coerced = validate_timezone(str(coerced))
         encoded, is_secret = _encode_stored(key, coerced)
         row = db_map.get(key)
         if row:
@@ -699,6 +717,7 @@ def get_platform_branding(db: Session) -> dict[str, str]:
         "tagline": tagline,
         "logo_abbr": logo_abbr,
         "logo_url": logo_url,
+        "timezone": str(get_cached("platform_timezone", db) or DEFAULTS["platform_timezone"]),
         "terminal_watermark_enabled": bool(get_cached("terminal_watermark_enabled", db)),
         **file_limits_payload(db),
     }

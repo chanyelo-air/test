@@ -14,16 +14,31 @@ export function parseApiDate(value?: string | null): Date | null {
   return Number.isNaN(d.getTime()) ? null : d
 }
 
+let platformTimezone = 'Asia/Shanghai'
+
+/** 由平台 branding 接口加载后设置，与「全局配置 → 平台配置 → 系统时区」一致 */
+export function setPlatformTimezone(tz?: string | null) {
+  platformTimezone = (tz || 'Asia/Shanghai').trim() || 'Asia/Shanghai'
+}
+
+export function getPlatformTimezone() {
+  return platformTimezone
+}
+
 export function formatLocalDateTime(value?: string | null): string {
   const d = parseApiDate(value)
   if (!d) return '-'
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  const h = String(d.getHours()).padStart(2, '0')
-  const min = String(d.getMinutes()).padStart(2, '0')
-  const sec = String(d.getSeconds()).padStart(2, '0')
-  return `${y}-${m}-${day} ${h}:${min}:${sec}`
+  try {
+    return d.toLocaleString('sv-SE', { timeZone: platformTimezone })
+  } catch {
+    const y = d.getFullYear()
+    const m = String(d.getMonth() + 1).padStart(2, '0')
+    const day = String(d.getDate()).padStart(2, '0')
+    const h = String(d.getHours()).padStart(2, '0')
+    const min = String(d.getMinutes()).padStart(2, '0')
+    const sec = String(d.getSeconds()).padStart(2, '0')
+    return `${y}-${m}-${day} ${h}:${min}:${sec}`
+  }
 }
 
 export function formatDurationSeconds(totalSec: number): string {

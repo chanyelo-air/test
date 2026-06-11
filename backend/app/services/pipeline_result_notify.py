@@ -136,7 +136,7 @@ def build_result_payload(db: Session, run: PipelineRun) -> dict[str, Any]:
         "approved_by": approver.username if approver else None,
         "duration_seconds": duration,
         "duration_text": _format_duration(duration),
-        "finished_at": format_display_datetime(run.finished_at),
+        "finished_at": format_display_datetime(run.finished_at, db=db),
         "message": message,
     }
 

@@ -1259,6 +1259,7 @@ class PlatformBrandingOut(BaseModel):
     tagline: str
     logo_abbr: str
     logo_url: str | None = None
+    timezone: str = "Asia/Shanghai"
     terminal_watermark_enabled: bool = False
     sftp_max_upload_mb: int = 8192
     sftp_max_read_kb: int = 512

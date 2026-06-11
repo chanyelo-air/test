@@ -95,7 +95,7 @@ def _build_webhook_payload(db: Session, run: PipelineRun, code: str) -> dict[str
         "image": f"{image_repo}:{run.image_tag}" if image_repo else run.image_tag,
         "triggered_by": user.username if user else None,
         "verification_code": code,
-        "expires_at": format_display_datetime(expires),
+        "expires_at": format_display_datetime(expires, db=db),
         "message": (
             f"【发布审批】{app.name if app else '-'} / {env.env_name if env else '-'} "
             f"→ {image_repo}:{run.image_tag}，验证码 {code}，"

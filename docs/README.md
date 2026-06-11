@@ -28,7 +28,8 @@ OpsPlatform 是一套面向运维与研发团队的 **DevOps 运维平台**，�
 | **CMDB** | 云同步「目标分组」支持**跨项目**全局选择；主机定时探活；任务配置权限与项目成员范围优化 |
 | **密钥中心** | 云 AK/SK、Git、仓库密钥支持**复制到其他项目**；SSH 私钥/密码不支持跨项目复制 |
 | **发布** | 发布审批按**任务环境**配置；Git/镜像 Tag 支持任务级过滤规则；**单任务可复制到其他项目**；任务环境可编辑 |
-| **Webhook** | 审批/结果通知中过期、完成时间按 **Asia/Shanghai（UTC+8）** 展示 |
+| **时区** | **平台配置 → 系统时区**（`platform_timezone`）；Web + Webhook 统一展示，改后前端需刷新 |
+| **Webhook** | 审批/结果通知时间按平台时区展示 |
 | **运维** | Celery 界面配置持久化（`system_config.json`）+ compose 重启后自动 scale/restart；文档区分 `UVICORN_WORKERS` 与 Celery 任务并发 |
 
 ## 推荐阅读顺序

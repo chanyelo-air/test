@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { settingsApi, type PlatformBranding } from '@/api'
+import { setPlatformTimezone } from '@/utils/datetime'
 
 const DEFAULTS: PlatformBranding = {
   name: 'OpsPlatform',
@@ -7,6 +8,7 @@ const DEFAULTS: PlatformBranding = {
   tagline: '企业级轻量容器云运维平台',
   logo_abbr: 'OP',
   logo_url: null,
+  timezone: 'Asia/Shanghai',
   terminal_watermark_enabled: false,
   sftp_max_upload_mb: 8192,
   sftp_max_read_kb: 512,
@@ -27,6 +29,8 @@ export const useBrandingStore = defineStore('branding', {
       this.tagline = payload.tagline || DEFAULTS.tagline
       this.logo_abbr = payload.logo_abbr || DEFAULTS.logo_abbr
       this.logo_url = payload.logo_url || null
+      this.timezone = payload.timezone || DEFAULTS.timezone
+      setPlatformTimezone(this.timezone)
       this.terminal_watermark_enabled =
         payload.terminal_watermark_enabled === true || payload.terminal_watermark_enabled === 'true'
       this.sftp_max_upload_mb = Number(payload.sftp_max_upload_mb) || DEFAULTS.sftp_max_upload_mb!
