@@ -2,7 +2,7 @@ import asyncio
 import threading
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -53,6 +53,7 @@ from app.services.pipeline_service import pipeline_service, prune_all_pipeline_r
 from app.services.celery_status_service import resolve_pipeline_dispatch_mode
 from app.services.redis_lock import is_pipeline_locked, pipeline_lock, release_pipeline_lock
 from app.services.ws_manager import pipeline_ws_manager
+from app.services.audit_service import client_ip, record_audit
 
 router = APIRouter(prefix="/pipeline", tags=["发布流水线"])
 
@@ -611,6 +612,7 @@ def get_run(
 def trigger_pipeline(
     body: PipelineTrigger,
     project_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("pipeline:deploy")),
 ):
@@ -740,6 +742,26 @@ def trigger_pipeline(
     else:
         db.commit()
     db.refresh(run)
+    record_audit(
+        db,
+        user_id=user.id,
+        action="pipeline:trigger",
+        project_id=project_id,
+        resource_type="pipeline_run",
+        resource_id=str(run.id),
+        detail={
+            "run_id": run.id,
+            "app_id": app.id,
+            "app_env_id": env.id,
+            "app_name": app.name,
+            "env_name": env.env_name,
+            "image_tag": body.image_tag,
+            "build_number": build_number,
+            "needs_approval": needs_approval,
+        },
+        ip_address=client_ip(request),
+        actor_username=user.username,
+    )
     detail = _run_detail(db, run)
     if not needs_approval:
         schedule_pipeline_run(run.id)
@@ -895,6 +917,17 @@ def approve_pipeline(
     run.logs = (run.logs or "") + f"\n验证码校验通过 · 审批人 {user.username}"
     if note:
         run.logs += f" · {note}"
+    record_audit(
+        db,
+        user_id=user.id,
+        action="pipeline:approve",
+        project_id=project_id,
+        resource_type="pipeline_run",
+        resource_id=str(run.id),
+        detail={"run_id": run.id, "comment": note or None},
+        actor_username=user.username,
+        commit=False,
+    )
     db.commit()
     db.refresh(run)
     detail = _run_detail(db, run)
@@ -928,6 +961,17 @@ def reject_pipeline(
     run.finished_at = datetime.now(timezone.utc)
     reason = body.comment.strip() if body.comment else "无"
     run.logs = (run.logs or "") + f"\n审批驳回 · 审批人 {user.username} · 原因：{reason}"
+    record_audit(
+        db,
+        user_id=user.id,
+        action="pipeline:reject",
+        project_id=project_id,
+        resource_type="pipeline_run",
+        resource_id=str(run.id),
+        detail={"run_id": run.id, "reason": reason},
+        actor_username=user.username,
+        commit=False,
+    )
     db.commit()
     _prune_after_run(db, run_id)
     notify_pipeline_result(run_id)
@@ -958,6 +1002,17 @@ def rollback_pipeline(
     threading.Thread(target=_dispatch_manual_rollback, args=(run.id,), daemon=True).start()
     run.status = "running"
     run.current_step = "rollback"
+    record_audit(
+        db,
+        user_id=user.id,
+        action="pipeline:rollback",
+        project_id=project_id,
+        resource_type="pipeline_run",
+        resource_id=str(run.id),
+        detail={"run_id": run.id},
+        actor_username=user.username,
+        commit=False,
+    )
     db.commit()
     return _run_detail(db, run)
 
@@ -986,6 +1041,17 @@ def cancel_pipeline(
     if stop_notes:
         cancel_log += "\n" + "\n".join(stop_notes)
     run.logs = ((run.logs or "") + cancel_log).strip()
+    record_audit(
+        db,
+        user_id=user.id,
+        action="pipeline:cancel",
+        project_id=project_id,
+        resource_type="pipeline_run",
+        resource_id=str(run.id),
+        detail={"run_id": run.id},
+        actor_username=user.username,
+        commit=False,
+    )
     db.commit()
     _prune_after_run(db, run_id)
     notify_pipeline_result(run_id)

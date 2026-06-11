@@ -1,6 +1,6 @@
 import json
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_project_id
@@ -22,8 +22,35 @@ from app.schemas import (
 )
 from app.services.auth_engine import auth_engine
 from app.services.registry_service import RegistryServiceError, registry_service
+from app.services.audit_service import client_ip, record_audit
 
 router = APIRouter(prefix="/registries", tags=["镜像仓库"])
+
+
+def _audit_registry(
+    db: Session,
+    actor: User,
+    request: Request | None,
+    project_id: int,
+    action: str,
+    registry: ImageRegistry,
+    detail: dict | None = None,
+) -> None:
+    payload = {"name": registry.name, "provider": registry.provider.value}
+    if detail:
+        payload.update(detail)
+    record_audit(
+        db,
+        user_id=actor.id,
+        action=action,
+        resource_type="registry",
+        resource_id=str(registry.id),
+        project_id=project_id,
+        detail=payload,
+        ip_address=client_ip(request),
+        actor_username=actor.username,
+        commit=False,
+    )
 
 
 def _get_registry(db: Session, project_id: int, registry_id: int) -> ImageRegistry:
@@ -98,9 +125,10 @@ def list_registries(
 @router.post("", response_model=RegistryOut, status_code=status.HTTP_201_CREATED)
 def create_registry(
     body: RegistryCreate,
+    request: Request,
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
-    _: object = Depends(require_permission("registry:manage")),
+    actor: User = Depends(require_permission("registry:manage")),
 ):
     _validate_registry_body(body)
     registry_url = (body.registry_url or "").strip().rstrip("/")
@@ -118,6 +146,8 @@ def create_registry(
         description=body.description,
     )
     db.add(reg)
+    db.flush()
+    _audit_registry(db, actor, request, project_id, "registry:create", reg)
     db.commit()
     db.refresh(reg)
     return reg
@@ -127,28 +157,48 @@ def create_registry(
 def update_registry(
     registry_id: int,
     body: RegistryUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
-    _: object = Depends(require_permission("registry:manage")),
+    actor: User = Depends(require_permission("registry:manage")),
 ):
     reg = _get_registry(db, project_id, registry_id)
+    changes: list[str] = []
     if body.name is not None:
         reg.name = body.name
+        changes.append("name")
     if body.registry_url is not None:
         reg.registry_url = body.registry_url.strip().rstrip("/")
+        changes.append("registry_url")
     if body.namespace is not None:
         reg.namespace = body.namespace
+        changes.append("namespace")
     if body.username is not None:
         reg.username = body.username
+        changes.append("username")
     if body.verify_ssl is not None:
         reg.verify_ssl = body.verify_ssl
+        changes.append("verify_ssl")
     if body.is_active is not None:
         reg.is_active = body.is_active
+        changes.append("is_active")
     if body.description is not None:
         reg.description = body.description
+        changes.append("description")
     if body.secret:
         auth_type = body.auth_type or "password"
         reg.encrypted_payload = encrypt_secret(_build_secret(auth_type, body.secret, reg.username))
+        changes.append("secret")
+    if changes:
+        _audit_registry(
+            db,
+            actor,
+            request,
+            project_id,
+            "registry:update",
+            reg,
+            {"changes": sorted(set(changes))},
+        )
     db.commit()
     db.refresh(reg)
     return reg
@@ -158,6 +208,7 @@ def update_registry(
 def copy_registry(
     registry_id: int,
     body: SecretCopyBody,
+    request: Request,
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
     user: User = Depends(require_permission("registry:manage")),
@@ -201,6 +252,18 @@ def copy_registry(
         )
     if not items:
         raise HTTPException(status_code=400, detail="请选择其他项目作为复制目标")
+    _audit_registry(
+        db,
+        user,
+        request,
+        project_id,
+        "registry:copy",
+        source,
+        {
+            "target_project_ids": [item.project_id for item in items],
+            "copied_count": len(items),
+        },
+    )
     db.commit()
     return SecretCopyOut(items=items)
 
@@ -208,13 +271,23 @@ def copy_registry(
 @router.delete("/{registry_id}", response_model=MessageOut)
 def delete_registry(
     registry_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
-    _: object = Depends(require_permission("registry:manage")),
+    actor: User = Depends(require_permission("registry:manage")),
 ):
     reg = _get_registry(db, project_id, registry_id)
     git_count = db.query(AppEnv).filter(AppEnv.git_registry_id == registry_id).count()
     image_count = db.query(AppEnv).filter(AppEnv.registry_id == registry_id).count()
+    _audit_registry(
+        db,
+        actor,
+        request,
+        project_id,
+        "registry:delete",
+        reg,
+        {"git_env_count": git_count, "image_env_count": image_count},
+    )
     db.delete(reg)
     db.commit()
     parts = ["删除成功"]

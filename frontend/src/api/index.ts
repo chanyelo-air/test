@@ -31,9 +31,12 @@ export interface UserInfo {
   username: string
   display_name?: string
   email?: string
+  auth_source?: string
+  is_active?: boolean
   is_superuser: boolean
   permissions: string[]
   roles: Array<{ id: number; name: string }>
+  created_at?: string
 }
 
 export interface EditionInfo {
@@ -140,6 +143,10 @@ export const authApi = {
   login: (data: LoginPayload) => api.post('/auth/login', data),
   logout: () => api.post('/auth/logout'),
   me: () => api.get<UserInfo>('/auth/me'),
+  updateProfile: (data: { display_name?: string; email?: string }) =>
+    api.patch<UserInfo>('/auth/me', data),
+  changePassword: (data: { current_password: string; new_password: string }) =>
+    api.post<{ message: string }>('/auth/change-password', data),
   menus: () => api.get<MenuItem[]>('/auth/menus'),
   edition: () => api.get<EditionInfo>('/auth/edition'),
 }
@@ -454,6 +461,7 @@ export interface AuditLog {
   user_id?: number
   username?: string
   action: string
+  action_label?: string
   resource_type?: string
   resource_id?: string
   host_id?: number
@@ -461,6 +469,11 @@ export interface AuditLog {
   detail?: Record<string, unknown>
   ip_address?: string
   created_at: string
+}
+
+export interface AuditAction {
+  action: string
+  label: string
 }
 
 export const registryApi = {
@@ -504,6 +517,7 @@ export interface RegistryRepoItem {
 
 export const auditApi = {
   logs: (params?: object) => api.get<{ items: AuditLog[]; total: number }>('/audit/logs', { params }),
+  actions: () => api.get<{ items: AuditAction[] }>('/audit/actions'),
 }
 
 export interface DangerousRule {

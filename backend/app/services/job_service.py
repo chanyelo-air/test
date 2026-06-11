@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
-from app.models import Host, JobHostResult, JobRun, AuditLog
+from app.models import Host, JobHostResult, JobRun, User
+from app.services.audit_service import record_audit
 from app.services.auth_engine import auth_engine
 from app.services.ssh_tunnel import run_remote_command
 from app.services.terminal_guard import check_script_dangerous
@@ -39,14 +40,16 @@ class JobService:
                 result.finished_at = datetime.now(timezone.utc)
             run.status = "blocked"
             run.finished_at = datetime.now(timezone.utc)
-            db.add(
-                AuditLog(
-                    user_id=run.triggered_by,
-                    action="job:blocked",
-                    resource_type="job_run",
-                    resource_id=str(run.id),
-                    detail={"rule": rule, "line": line_no, "script_preview": run.script[:500]},
-                )
+            trigger = db.query(User).filter(User.id == run.triggered_by).first()
+            record_audit(
+                db,
+                user_id=run.triggered_by,
+                action="job:blocked",
+                resource_type="job_run",
+                resource_id=str(run.id),
+                detail={"rule": rule, "line": line_no, "script_preview": run.script[:500]},
+                actor_username=trigger.username if trigger else None,
+                commit=False,
             )
             db.commit()
             db.refresh(run)

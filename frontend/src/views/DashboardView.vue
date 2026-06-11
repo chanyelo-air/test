@@ -3,6 +3,7 @@ import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { FolderOpened, Monitor, Key, Grid } from '@element-plus/icons-vue'
 import { dashboardApi, type DashboardStats } from '@/api'
+import { formatLocalDateTime } from '@/utils/datetime'
 
 const router = useRouter()
 const loading = ref(true)
@@ -34,7 +35,7 @@ function statusTagType(status: string) {
 }
 
 function formatTime(value: string) {
-  return value?.replace('T', ' ').slice(0, 19) || '-'
+  return formatLocalDateTime(value)
 }
 
 onMounted(load)

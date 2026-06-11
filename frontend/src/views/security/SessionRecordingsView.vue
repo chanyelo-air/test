@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { securityApi, rbacApi, type TerminalSessionRecord } from '@/api'
+import { formatLocalDateTime } from '@/utils/datetime'
 import TerminalCastPlayer from '@/components/TerminalCastPlayer.vue'
 
 const records = ref<TerminalSessionRecord[]>([])
@@ -29,7 +30,7 @@ const statusOptions = [
 ]
 
 function formatTime(value?: string) {
-  return value?.replace('T', ' ').slice(0, 19) || '-'
+  return formatLocalDateTime(value)
 }
 
 function statusLabel(status: string) {

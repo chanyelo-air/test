@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Folder, Document, Upload, Refresh, HomeFilled } from '@element-plus/icons-vue'
 import { sftpApi, type SftpEntry } from '@/api'
 import { useBrandingStore } from '@/stores/branding'
+import { formatLocalDateTime } from '@/utils/datetime'
 
 const props = defineProps<{
   hostId: number
@@ -59,7 +60,7 @@ function formatSize(size: number) {
 }
 
 function formatTime(value?: string) {
-  return value?.replace('T', ' ').slice(0, 19) || '-'
+  return formatLocalDateTime(value)
 }
 
 async function load(path = currentPath.value) {

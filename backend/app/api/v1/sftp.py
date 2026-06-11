@@ -6,9 +6,9 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from app.core.database import SessionLocal, get_db
+from app.core.database import get_db
 from app.middleware.permissions import require_permission
-from app.models import AuditLog, Host, User
+from app.models import Host, User
 from app.schemas import (
     MessageOut,
     SftpListOut,
@@ -36,23 +36,19 @@ from app.services.sftp_upload_service import (
 router = APIRouter(prefix="/sftp", tags=["SFTP"])
 
 
-def _audit_sftp(user_id: int, host_id: int, action: str, detail: dict, ip: str | None = None) -> None:
-    db = SessionLocal()
-    try:
-        db.add(
-            AuditLog(
-                user_id=user_id,
-                action=action,
-                resource_type="host",
-                resource_id=str(host_id),
-                host_id=host_id,
-                detail=detail,
-                ip_address=ip,
-            )
-        )
-        db.commit()
-    finally:
-        db.close()
+def _audit_sftp(user: User, host_id: int, action: str, detail: dict, ip: str | None = None) -> None:
+    from app.services.audit_service import record_audit_standalone
+
+    record_audit_standalone(
+        user_id=user.id,
+        action=action,
+        resource_type="host",
+        resource_id=str(host_id),
+        host_id=host_id,
+        detail=detail,
+        ip_address=ip,
+        actor_username=user.username,
+    )
 
 
 def _get_authorized_host(db: Session, user: User, host_id: int) -> Host:
@@ -93,7 +89,7 @@ def make_directory(
     remote_path = join_remote_path(body.path, body.name)
     try:
         sftp_service.mkdir(db, host, remote_path)
-        _audit_sftp(user.id, host_id, "sftp:mkdir", {"path": remote_path})
+        _audit_sftp(user, host_id, "sftp:mkdir", {"path": remote_path})
         return MessageOut(message="目录已创建")
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -121,7 +117,7 @@ def rename_path(
     try:
         sftp_service.rename(db, host, body.old_path, body.new_path)
         _audit_sftp(
-            user.id,
+            user,
             host_id,
             "sftp:rename",
             {"old_path": body.old_path, "new_path": body.new_path},
@@ -155,7 +151,7 @@ def write_file(
     host = _get_authorized_host(db, user, host_id)
     try:
         sftp_service.write_text(db, host, body.path, body.content)
-        _audit_sftp(user.id, host_id, "sftp:write", {"path": body.path})
+        _audit_sftp(user, host_id, "sftp:write", {"path": body.path})
         return MessageOut(message="已保存")
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -175,7 +171,7 @@ def download_file(
     tmp.close()
     try:
         sftp_service.download(db, host, remote_path, tmp.name)
-        _audit_sftp(user.id, host_id, "sftp:download", {"path": remote_path})
+        _audit_sftp(user, host_id, "sftp:download", {"path": remote_path})
         return FileResponse(
             tmp.name,
             filename=filename,
@@ -213,7 +209,7 @@ async def upload_file(
             tmp_path = tmp.name
         sftp_service.upload(db, host, remote_path, tmp_path)
         _audit_sftp(
-            user.id,
+            user,
             host_id,
             "sftp:upload",
             {"path": remote_path, "size": len(content), "filename": file.filename},
@@ -290,7 +286,7 @@ def finish_upload_session(
     try:
         remote_path, filename, file_size = complete_upload(db, host, user.id, host_id, upload_id)
         _audit_sftp(
-            user.id,
+            user,
             host_id,
             "sftp:upload",
             {

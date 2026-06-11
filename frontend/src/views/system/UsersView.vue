@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus, Refresh, Search } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { rbacApi, type RbacRole, type RbacUser } from '@/api'
+import { formatLocalDateTime } from '@/utils/datetime'
 
 const auth = useAuthStore()
 const users = ref<RbacUser[]>([])
@@ -54,7 +55,7 @@ const filteredUsers = computed(() => {
 })
 
 function formatTime(value?: string) {
-  return value?.replace('T', ' ').slice(0, 19) || '-'
+  return formatLocalDateTime(value)
 }
 
 function authSourceLabel(source: string) {

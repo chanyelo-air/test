@@ -7,7 +7,7 @@ import { pipelineApi, pipelineWsUrl, projectApi, type AppWithEnvs, type Pipeline
 import { parsePipelineWsMessage } from '@/utils/pipelineWs'
 import { useAuthStore } from '@/stores/auth'
 import { useEnvDefinitionsStore } from '@/stores/envDefinitions'
-import { calcRunDurationSec, formatDurationSeconds, formatLocalDateTime } from '@/utils/datetime'
+import { calcRunDurationSec, formatDurationSeconds, formatLocalDateTime, parseApiDate } from '@/utils/datetime'
 import { useProjectStore } from '@/stores/project'
 
 const router = useRouter()
@@ -219,7 +219,7 @@ const envRunGroups = computed<EnvRunGroup[]>(() => {
     for (const env of app.envs || []) {
       const envRuns = runs.value
         .filter((r) => r.app_env_id === env.id)
-        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
+        .sort((a, b) => (parseApiDate(b.created_at)?.getTime() ?? 0) - (parseApiDate(a.created_at)?.getTime() ?? 0))
       groups.push({
         envId: env.id,
         appId: app.id,

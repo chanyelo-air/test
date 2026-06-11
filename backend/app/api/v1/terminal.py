@@ -118,6 +118,7 @@ async def _handle_ssh_websocket(websocket: WebSocket, host_id: int):
                 host,
                 user.id,
                 client_host,
+                username=user.username,
                 session_token=session_token,
                 idle_seconds=idle_seconds,
             )

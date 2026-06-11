@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { projectApi } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useProjectStore } from '@/stores/project'
+import { formatLocalDateTime } from '@/utils/datetime'
 
 const auth = useAuthStore()
 const projectStore = useProjectStore()
@@ -87,7 +88,9 @@ onMounted(loadDirectories)
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="created_at" label="创建时间" width="180" />
+      <el-table-column label="创建时间" width="180">
+        <template #default="{ row }">{{ formatLocalDateTime(row.created_at) }}</template>
+      </el-table-column>
       <el-table-column v-if="canManageDir" label="操作" width="120" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" size="small" @click="openDirDialog(row)">编辑</el-button>

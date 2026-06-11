@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -26,7 +26,14 @@ from app.services.platform_branding_service import (
     find_branding_logo_file,
     save_branding_logo,
 )
-from app.services.system_settings_service import get_cached, get_platform_branding, get_settings_view, update_settings
+from app.services.system_settings_service import (
+    SECRET_KEYS,
+    get_cached,
+    get_platform_branding,
+    get_settings_view,
+    update_settings,
+)
+from app.services.audit_service import client_ip, record_audit
 
 router = APIRouter(prefix="/system/settings", tags=["系统配置"])
 public_router = APIRouter(prefix="/system", tags=["系统配置"])
@@ -99,13 +106,29 @@ def get_system_settings(
 @router.put("", response_model=SystemSettingsOut)
 def update_system_settings(
     body: SystemSettingsUpdate,
+    request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("settings:manage")),
+    user: User = Depends(require_permission("settings:manage")),
 ):
     try:
-        return update_settings(db, body.values)
+        result = update_settings(db, body.values)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    changed_keys = sorted((body.values or {}).keys())
+    if changed_keys:
+        record_audit(
+            db,
+            user_id=user.id,
+            action="settings:update",
+            resource_type="system_settings",
+            detail={
+                "keys": changed_keys,
+                "secret_keys": [k for k in changed_keys if k in SECRET_KEYS],
+            },
+            ip_address=client_ip(request),
+            actor_username=user.username,
+        )
+    return result
 
 
 @router.post("/test-ldap")

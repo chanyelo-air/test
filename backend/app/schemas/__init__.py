@@ -43,6 +43,16 @@ class UserUpdate(BaseModel):
     role_ids: list[int] | None = None
 
 
+class ProfileUpdate(BaseModel):
+    email: str | None = None
+    display_name: str | None = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
 class UserOut(UserBase):
     model_config = ConfigDict(from_attributes=True)
 
@@ -956,6 +966,7 @@ class AuditLogOut(BaseModel):
     user_id: int | None
     username: str | None = None
     action: str
+    action_label: str | None = None
     resource_type: str | None
     resource_id: str | None
     host_id: int | None
@@ -968,6 +979,15 @@ class AuditLogOut(BaseModel):
 class AuditLogListOut(BaseModel):
     items: list[AuditLogOut]
     total: int
+
+
+class AuditActionOut(BaseModel):
+    action: str
+    label: str
+
+
+class AuditActionListOut(BaseModel):
+    items: list[AuditActionOut]
 
 
 class DangerousRuleCreate(BaseModel):

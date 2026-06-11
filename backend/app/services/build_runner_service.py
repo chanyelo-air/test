@@ -429,6 +429,7 @@ def build_script_context(
     *,
     build_id: str,
     build_number: str = "",
+    project_code: str = "",
     app_name: str,
     env_name: str,
     ref: str,
@@ -452,6 +453,7 @@ def build_script_context(
         "{tag}": tag_or_ref,
         "{branch}": branch,
         "{image_tag}": image_tag,
+        "{project_code}": project_code,
         "{app_name}": app_name,
         "{env_name}": env_name,
         "{workdir}": workdir,
@@ -476,6 +478,7 @@ def script_env(context: dict[str, str]) -> dict[str, str]:
         "GIT_TAG": git_tag,
         "DEPLOY_BRANCH": context.get("{branch}", ""),
         "APP_NAME": context.get("{app_name}", ""),
+        "PROJECT_CODE": context.get("{project_code}", ""),
         "ENV_NAME": context.get("{env_name}", ""),
         "GIT_WORKDIR": context.get("{workdir}", ""),
         "WORKSPACE": context.get("{workdir}", ""),
@@ -620,6 +623,51 @@ def _install_python(version: str, dest: Path, plat: dict[str, str]) -> tuple[int
     return 1, "", f"当前平台 {plat['os']} 暂不支持自动安装 Python，请手动安装\n"
 
 
+def _git_fetch_for_ref(
+    workdir: Path,
+    ref: str,
+    ref_type: str,
+    *,
+    on_line: Callable[[str], None] | None = None,
+) -> tuple[int, str, str]:
+    """拉取目标 ref；不 fetch --all --tags，避免无关 tag 冲突（would clobber existing tag）。"""
+    code, out, err = _run_git(
+        ["-C", str(workdir), "fetch", "origin", "--prune"],
+        on_line=on_line,
+    )
+    combined = out + err
+    if code != 0:
+        return code, combined, combined.strip() or "git fetch --prune 失败"
+
+    if ref_type == "tag":
+        fetch_args = [
+            "-C",
+            str(workdir),
+            "fetch",
+            "origin",
+            f"refs/tags/{ref}:refs/tags/{ref}",
+            "--force",
+        ]
+        code, out, err = _run_git(fetch_args, on_line=on_line)
+        combined += out + err
+        if code != 0:
+            code, out, err = _run_git(
+                ["-C", str(workdir), "fetch", "origin", "tag", ref, "--force"],
+                on_line=on_line,
+            )
+            combined += out + err
+    else:
+        code, out, err = _run_git(
+            ["-C", str(workdir), "fetch", "origin", ref],
+            on_line=on_line,
+        )
+        combined += out + err
+
+    if code != 0:
+        return code, combined, combined.strip() or f"git fetch {ref} 失败"
+    return 0, combined, ""
+
+
 def git_sync_local(
     repo_url: str,
     workdir: Path,
@@ -634,20 +682,19 @@ def git_sync_local(
     display_url = log_repo_url or repo_url
 
     if (workdir / ".git").exists():
-        for args, cmd in (
-            (
-                ["-C", str(workdir), "remote", "set-url", "origin", repo_url],
-                f"+ git -C {shlex.quote(str(workdir))} remote set-url origin {shlex.quote(display_url)}",
-            ),
-            (
-                ["-C", str(workdir), "fetch", "--all", "--tags", "--prune"],
-                None,
-            ),
-        ):
-            code, out, err = _run_git(args, on_line=on_line, log_cmd=cmd)
-            if code != 0:
-                return code, "".join(logs), err
-            logs.append(out + err)
+        code, out, err = _run_git(
+            ["-C", str(workdir), "remote", "set-url", "origin", repo_url],
+            on_line=on_line,
+            log_cmd=f"+ git -C {shlex.quote(str(workdir))} remote set-url origin {shlex.quote(display_url)}",
+        )
+        if code != 0:
+            detail = (out + err).strip() or "git remote set-url 失败"
+            return code, out + err, detail
+        logs.append(out + err)
+        code, out, err = _git_fetch_for_ref(workdir, ref, ref_type, on_line=on_line)
+        if code != 0:
+            return code, "".join(logs) + out, err
+        logs.append(out)
     else:
         clone_cmd = f"+ git clone {shlex.quote(display_url)} {shlex.quote(str(workdir))}"
         code, out, err = _run_git(
@@ -656,12 +703,13 @@ def git_sync_local(
             log_cmd=clone_cmd,
         )
         if code != 0:
-            return code, out + err, err
+            detail = (out + err).strip() or "git clone 失败"
+            return code, out + err, detail
         logs.append(out + err)
-        code, out, err = _run_git(["-C", str(workdir), "fetch", "--all", "--tags", "--prune"], on_line=on_line)
+        code, out, err = _git_fetch_for_ref(workdir, ref, ref_type, on_line=on_line)
         if code != 0:
-            return code, "".join(logs), err
-        logs.append(out + err)
+            return code, "".join(logs) + out, err
+        logs.append(out)
 
     if ref_type == "tag":
         code, out, err = _run_git(["-C", str(workdir), "checkout", "-f", f"refs/tags/{ref}"], on_line=on_line)
@@ -1255,6 +1303,7 @@ def _safe_workspace_segment(name: str, *, fallback: str = "default") -> str:
 
 def resolve_git_workspace(
     git_workdir: str | None,
+    project_key: str,
     app_name: str,
     env_name: str,
     build_id: str = "",
@@ -1265,9 +1314,20 @@ def resolve_git_workspace(
     return (
         BUILD_ROOT
         / "workspace"
+        / _safe_workspace_segment(project_key, fallback="project")
         / _safe_workspace_segment(app_name, fallback="app")
         / _safe_workspace_segment(env_name, fallback="env")
     )
+
+
+def project_workspace_key(project_code: str | None, project_id: int | None) -> str:
+    """Git Workspace 目录首段：优先项目 code，否则 project-{id}。"""
+    code = (project_code or "").strip()
+    if code:
+        return _safe_workspace_segment(code, fallback="project")
+    if project_id:
+        return _safe_workspace_segment(f"project-{project_id}", fallback="project")
+    return "project"
 
 
 def detect_artifact_type(workdir: Path, configured: str, binary_path: str) -> tuple[str, str]:

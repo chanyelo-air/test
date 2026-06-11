@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_project_id
@@ -42,6 +42,7 @@ from app.services.job_template_marketplace import (
 )
 from app.services.auth_engine import auth_engine
 from app.services.job_dispatch_service import JobDispatchError, create_and_dispatch_job, resolve_job_payload
+from app.services.audit_service import client_ip, record_audit
 from app.services.job_schedule_service import (
     compute_next_run,
     refresh_schedule_next_run,
@@ -506,12 +507,13 @@ def get_run(
 @router.post("/runs", response_model=JobRunOut, status_code=status.HTTP_201_CREATED)
 def trigger_job(
     body: JobRunTrigger,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("job:execute")),
     project_id: int = Depends(get_current_project_id),
 ):
     try:
-        return create_and_dispatch_job(
+        run = create_and_dispatch_job(
             db,
             project_id=project_id,
             user=user,
@@ -523,6 +525,23 @@ def trigger_job(
         )
     except JobDispatchError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    record_audit(
+        db,
+        user_id=user.id,
+        action="job:trigger",
+        project_id=project_id,
+        resource_type="job_run",
+        resource_id=str(run.id),
+        detail={
+            "run_id": run.id,
+            "name": run.name,
+            "host_count": len(body.host_ids),
+            "template_id": body.template_id,
+        },
+        ip_address=client_ip(request),
+        actor_username=user.username,
+    )
+    return run
 
 
 def _schedule_visible(db: Session, user: User, schedule: JobSchedule) -> bool:

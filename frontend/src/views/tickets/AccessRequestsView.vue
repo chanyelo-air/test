@@ -10,6 +10,7 @@ import {
   type AssetGrantProject,
   type AssetGrantResources,
 } from '@/api'
+import { formatLocalDateTime } from '@/utils/datetime'
 
 const auth = useAuthStore()
 const loading = ref(false)
@@ -79,7 +80,8 @@ const actionLabelMap = computed(() => {
 })
 
 function formatTime(value?: string | null) {
-  return value?.replace('T', ' ').slice(0, 19) || '—'
+  const text = formatLocalDateTime(value)
+  return text === '-' ? '—' : text
 }
 
 function applicantLabel(row: AccessRequest) {

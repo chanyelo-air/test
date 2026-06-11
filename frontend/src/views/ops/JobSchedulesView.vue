@@ -10,6 +10,7 @@ import {
   type JobTemplate,
 } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import { formatLocalDateTime } from '@/utils/datetime'
 
 const auth = useAuthStore()
 const canExecute = computed(() => auth.hasPermission('job:execute'))
@@ -203,8 +204,7 @@ async function openRunDetail(run: JobRun) {
 }
 
 function formatDateTime(value?: string) {
-  if (!value) return '-'
-  return value.replace('T', ' ').slice(0, 19)
+  return formatLocalDateTime(value)
 }
 
 function statusTagType(status: string) {

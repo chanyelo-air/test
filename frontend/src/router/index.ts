@@ -52,6 +52,8 @@ const router = createRouter({
 
         { path: 'dashboard', name: 'dashboard', component: () => import('@/views/DashboardView.vue') },
 
+        { path: 'profile', name: 'profile', component: () => import('@/views/ProfileView.vue'), meta: { selfService: true } },
+
         { path: 'cmdb/tree', name: 'cmdb-tree', component: () => import('@/views/cmdb/CmdbTreeView.vue') },
 
         { path: 'cmdb/credentials', name: 'cmdb-credentials', component: () => import('@/views/cmdb/CredentialsView.vue') },
@@ -113,6 +115,8 @@ const REDIRECT_ONLY_PATHS = new Set([
   '/ops/terminal',
 ])
 
+const SELF_SERVICE_PATHS = new Set(['/profile'])
+
 const CHUNK_RELOAD_KEY = 'ops:chunk-reload'
 
 const isChunkLoadError = (message: string) =>
@@ -159,7 +163,7 @@ router.beforeEach(async (to, from) => {
       await auth.fetchMenus()
     }
 
-    if (!REDIRECT_ONLY_PATHS.has(to.path)) {
+    if (!REDIRECT_ONLY_PATHS.has(to.path) && !SELF_SERVICE_PATHS.has(to.path)) {
       if (!auth.menusLoaded) {
         return '/login'
       }

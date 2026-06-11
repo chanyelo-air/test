@@ -7,7 +7,7 @@ from threading import Thread
 from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
-from app.models import AuditLog, Host
+from app.models import Host
 from app.services.auth_engine import auth_engine
 from app.services.security import security_service
 from app.services.session_cast_recorder import SessionCastRecorder
@@ -34,6 +34,7 @@ class SpugSSHSession:
         user_id: int,
         ip_address: str | None,
         *,
+        username: str | None = None,
         session_token: str | None = None,
         idle_seconds: int = 0,
     ) -> None:
@@ -41,6 +42,7 @@ class SpugSSHSession:
         self.db = db
         self.host = host
         self.user_id = user_id
+        self.username = username
         self.ip_address = ip_address
         self.session_token = session_token
         self.idle_seconds = max(0, int(idle_seconds or 0))
@@ -64,21 +66,18 @@ class SpugSSHSession:
         await self.websocket.close()
 
     def _audit(self, action: str, detail: dict) -> None:
-        db = SessionLocal()
-        try:
-            log = AuditLog(
-                user_id=self.user_id,
-                action=action,
-                resource_type="host",
-                resource_id=str(self.host.id),
-                host_id=self.host.id,
-                detail=detail,
-                ip_address=self.ip_address,
-            )
-            db.add(log)
-            db.commit()
-        finally:
-            db.close()
+        from app.services.audit_service import record_audit_standalone
+
+        record_audit_standalone(
+            user_id=self.user_id,
+            action=action,
+            resource_type="host",
+            resource_id=str(self.host.id),
+            host_id=self.host.id,
+            detail=detail,
+            ip_address=self.ip_address,
+            actor_username=self.username,
+        )
 
     def _record_output(self, text: str) -> None:
         if self.cast_recorder:

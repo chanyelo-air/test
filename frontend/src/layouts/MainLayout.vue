@@ -5,7 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useBrandingStore } from '@/stores/branding'
 import { useProjectStore } from '@/stores/project'
 import ProjectDirBar from '@/components/ProjectDirBar.vue'
-import { SwitchButton } from '@element-plus/icons-vue'
+import { SwitchButton, User } from '@element-plus/icons-vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -32,6 +32,7 @@ const activeMenu = computed(() => route.path)
 
 const PAGE_TITLES: Record<string, string> = {
   '/dashboard': '总览',
+  '/profile': '个人资料',
   '/cmdb/tree': '资产目录',
   '/cmdb/credentials': '凭证管理',
   '/cmdb/registries': '仓库密钥',
@@ -83,6 +84,10 @@ const userInitial = computed(() => {
 function logout() {
   void auth.logout().then(() => router.push('/login'))
 }
+
+function goProfile() {
+  router.push('/profile')
+}
 </script>
 
 <template>
@@ -133,11 +138,18 @@ function logout() {
           <ProjectDirBar v-if="showProjectDirBar" compact />
         </div>
         <div class="header-right">
-          <div class="user-chip">
-            <div class="user-avatar">{{ userInitial }}</div>
-            <span class="user-name">{{ auth.user?.display_name || auth.user?.username }}</span>
-          </div>
-          <el-button class="logout-btn" :icon="SwitchButton" round @click="logout">退出</el-button>
+          <el-dropdown trigger="click" @command="(cmd: string) => (cmd === 'profile' ? goProfile() : logout())">
+            <div class="user-chip user-chip-clickable">
+              <div class="user-avatar">{{ userInitial }}</div>
+              <span class="user-name">{{ auth.user?.display_name || auth.user?.username }}</span>
+            </div>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="profile" :icon="User">个人资料</el-dropdown-item>
+                <el-dropdown-item command="logout" :icon="SwitchButton">退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </el-header>
       <el-main class="main">
@@ -296,6 +308,14 @@ function logout() {
   border: 1px solid var(--op-border);
 }
 
+.user-chip-clickable {
+  cursor: pointer;
+}
+
+.user-chip-clickable:hover {
+  border-color: var(--el-color-primary-light-5);
+}
+
 .user-avatar {
   width: 28px;
   height: 28px;
@@ -313,10 +333,6 @@ function logout() {
   font-size: 13px;
   font-weight: 500;
   color: var(--op-text);
-}
-
-.logout-btn {
-  border-color: var(--op-border);
 }
 
 .main {

@@ -22,7 +22,7 @@ from app.core.shell_safety import (
     validate_script_context,
 )
 
-from app.models import App, AppEnv, Host, ImageRegistry, PipelineRun
+from app.models import App, AppEnv, Host, ImageRegistry, PipelineRun, Project
 from app.services.app_env_service import resolve_env_hosts
 from app.services.git_service import mask_repo_url, resolve_authenticated_repo_url
 from app.services.build_runner_service import (
@@ -32,6 +32,7 @@ from app.services.build_runner_service import (
     parse_script_sections,
     render_script,
     resolve_git_workspace,
+    project_workspace_key,
     run_build_script,
     run_build_script_in_container,
     script_env,
@@ -273,8 +274,11 @@ class PipelineService:
             if not hosts:
                 return self._fail(db, run, "远程发布需绑定 CMDB 子目录或宿主机", on_event)
 
+        project = db.query(Project).filter(Project.id == app.project_id).first()
+        project_code = (project.code if project else "") or ""
+        workspace_key = project_workspace_key(project_code, app.project_id)
         local_workdir = resolve_git_workspace(
-            env.git_workdir, app.name, env.env_name, build_id
+            env.git_workdir, workspace_key, app.name, env.env_name, build_id
         )
         remote_hosts = _format_remote_hosts(hosts)
         build_container_image = (getattr(env, "build_container_image", None) or "").strip()
@@ -282,6 +286,7 @@ class PipelineService:
         ctx_map = build_script_context(
             build_id=build_id,
             build_number=build_number,
+            project_code=project_code,
             app_name=app.name,
             env_name=env.env_name,
             ref=ref,

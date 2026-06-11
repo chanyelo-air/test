@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -6,6 +6,7 @@ from app.core.database import get_db
 from app.middleware.permissions import require_permission
 from app.models import App, AppEnv, AppEnvHost, AppEnvNode, CmdbNode, Credential, CredentialType, Host, ImageRegistry, PipelineRun, Project, ProjectMember, RegistryProvider, User
 from app.services.env_definitions_service import validate_env_code
+from app.services.audit_service import client_ip, record_audit
 from app.schemas import (
     AppCopyBody,
     AppCopyItemOut,
@@ -27,6 +28,31 @@ from app.services.auth_engine import auth_engine
 from app.services.app_env_service import count_env_hosts, resolve_env_hosts
 
 router = APIRouter(prefix="/projects", tags=["项目空间"])
+
+
+def _audit_project(
+    db: Session,
+    actor: User,
+    request: Request | None,
+    action: str,
+    *,
+    project_id: int | None = None,
+    resource_type: str,
+    resource_id: str | int | None = None,
+    detail: dict | None = None,
+) -> None:
+    record_audit(
+        db,
+        user_id=actor.id,
+        action=action,
+        resource_type=resource_type,
+        resource_id=str(resource_id) if resource_id is not None else None,
+        project_id=project_id,
+        detail=detail,
+        ip_address=client_ip(request),
+        actor_username=actor.username,
+        commit=False,
+    )
 
 
 def _unique_app_name(db: Session, project_id: int, base_name: str) -> str:
@@ -171,8 +197,9 @@ def list_projects(
 @router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
 def create_project(
     body: ProjectCreate,
+    request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("settings:manage")),
+    actor: User = Depends(require_permission("settings:manage")),
 ):
     if db.query(Project).filter((Project.name == body.name) | (Project.code == body.code)).first():
         raise HTTPException(status_code=400, detail="项目名或编码已存在")
@@ -182,6 +209,16 @@ def create_project(
     from app.services.project_scope import ensure_project_root_node
 
     ensure_project_root_node(db, project)
+    _audit_project(
+        db,
+        actor,
+        request,
+        "project:create",
+        project_id=project.id,
+        resource_type="project",
+        resource_id=project.id,
+        detail={"name": project.name, "code": project.code},
+    )
     db.commit()
     db.refresh(project)
     return project
@@ -191,18 +228,31 @@ def create_project(
 def update_project(
     project_id: int,
     body: ProjectUpdate,
+    request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("settings:manage")),
+    actor: User = Depends(require_permission("settings:manage")),
 ):
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
+    changes = sorted(body.model_dump(exclude_unset=True).keys())
     if body.name is not None:
         project.name = body.name
     if body.description is not None:
         project.description = body.description
     if body.is_active is not None:
         project.is_active = body.is_active
+    if changes:
+        _audit_project(
+            db,
+            actor,
+            request,
+            "project:update",
+            project_id=project_id,
+            resource_type="project",
+            resource_id=project_id,
+            detail={"name": project.name, "code": project.code, "changes": changes},
+        )
     db.commit()
     db.refresh(project)
     return project
@@ -211,14 +261,25 @@ def update_project(
 @router.delete("/{project_id}", response_model=MessageOut)
 def delete_project(
     project_id: int,
+    request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("settings:manage")),
+    actor: User = Depends(require_permission("settings:manage")),
 ):
     project = db.query(Project).filter(Project.id == project_id).first()
     if not project:
         raise HTTPException(status_code=404, detail="目录不存在")
     if project.code == "default":
         raise HTTPException(status_code=400, detail="主目录不可删除")
+    _audit_project(
+        db,
+        actor,
+        request,
+        "project:delete",
+        project_id=project_id,
+        resource_type="project",
+        resource_id=project_id,
+        detail={"name": project.name, "code": project.code},
+    )
     db.delete(project)
     db.commit()
     return MessageOut(message="删除成功")
@@ -228,8 +289,9 @@ def delete_project(
 def add_member(
     project_id: int,
     body: ProjectMemberCreate,
+    request: Request,
     db: Session = Depends(get_db),
-    _: User = Depends(require_permission("settings:manage")),
+    actor: User = Depends(require_permission("settings:manage")),
 ):
     if not db.query(Project).filter(Project.id == project_id).first():
         raise HTTPException(status_code=404, detail="项目不存在")
@@ -241,6 +303,16 @@ def add_member(
     if exists:
         raise HTTPException(status_code=400, detail="用户已在项目中")
     db.add(ProjectMember(project_id=project_id, user_id=body.user_id, role=body.role))
+    _audit_project(
+        db,
+        actor,
+        request,
+        "project:member_add",
+        project_id=project_id,
+        resource_type="project_member",
+        resource_id=body.user_id,
+        detail={"user_id": body.user_id, "role": body.role},
+    )
     db.commit()
     return MessageOut(message="添加成功")
 
@@ -262,6 +334,7 @@ def list_apps(
 def create_app(
     project_id: int,
     body: AppCreate,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("app:manage")),
     x_project_id: str | None = Header(default=None, alias="X-Project-Id"),
@@ -273,6 +346,17 @@ def create_app(
         description=body.description,
     )
     db.add(app)
+    db.flush()
+    _audit_project(
+        db,
+        user,
+        request,
+        "app:create",
+        project_id=project_id,
+        resource_type="app",
+        resource_id=app.id,
+        detail={"name": app.name},
+    )
     db.commit()
     db.refresh(app)
     return app
@@ -283,6 +367,7 @@ def update_app(
     project_id: int,
     app_id: int,
     body: AppUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("app:manage")),
 ):
@@ -290,10 +375,22 @@ def update_app(
     app = db.query(App).filter(App.id == app_id, App.project_id == project_id).first()
     if not app:
         raise HTTPException(status_code=404, detail="应用不存在")
+    changes = sorted(body.model_dump(exclude_unset=True).keys())
     if body.name is not None:
         app.name = body.name
     if body.description is not None:
         app.description = body.description
+    if changes:
+        _audit_project(
+            db,
+            user,
+            request,
+            "app:update",
+            project_id=project_id,
+            resource_type="app",
+            resource_id=app_id,
+            detail={"name": app.name, "changes": changes},
+        )
     db.commit()
     db.refresh(app)
     return app
@@ -303,6 +400,7 @@ def update_app(
 def delete_app(
     project_id: int,
     app_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("app:manage")),
 ):
@@ -310,6 +408,16 @@ def delete_app(
     app = db.query(App).filter(App.id == app_id, App.project_id == project_id).first()
     if not app:
         raise HTTPException(status_code=404, detail="应用不存在")
+    _audit_project(
+        db,
+        user,
+        request,
+        "app:delete",
+        project_id=project_id,
+        resource_type="app",
+        resource_id=app_id,
+        detail={"name": app.name},
+    )
     db.delete(app)
     db.commit()
     return MessageOut(message="删除成功")
@@ -320,6 +428,7 @@ def copy_app(
     project_id: int,
     app_id: int,
     body: AppCopyBody,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("app:manage")),
 ):
@@ -350,6 +459,20 @@ def copy_app(
         )
     if not items:
         raise HTTPException(status_code=400, detail="未选择有效的目标目录")
+    _audit_project(
+        db,
+        user,
+        request,
+        "app:copy",
+        project_id=project_id,
+        resource_type="app",
+        resource_id=source.id,
+        detail={
+            "source_name": source.name,
+            "target_project_ids": [item.project_id for item in items],
+            "copied_count": len(items),
+        },
+    )
     db.commit()
     return AppCopyOut(items=items)
 
@@ -454,6 +577,7 @@ def create_app_env(
     project_id: int,
     app_id: int,
     body: AppEnvCreate,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("app:manage")),
 ):
@@ -505,6 +629,22 @@ def create_app_env(
     db.add(env)
     db.flush()
     _set_env_bindings(db, env.id, host_ids, node_ids)
+    _audit_project(
+        db,
+        user,
+        request,
+        "app_env:create",
+        project_id=project_id,
+        resource_type="app_env",
+        resource_id=env.id,
+        detail={
+            "app_id": app_id,
+            "app_name": app.name,
+            "env_name": env.env_name,
+            "deploy_type": deploy_type,
+            "publish_target": publish_target,
+        },
+    )
     db.commit()
     db.refresh(env)
     return _env_out(db, env)
@@ -516,6 +656,7 @@ def update_app_env(
     app_id: int,
     env_id: int,
     body: AppEnvUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("app:manage")),
 ):
@@ -526,6 +667,7 @@ def update_app_env(
     env = db.query(AppEnv).filter(AppEnv.id == env_id, AppEnv.app_id == app_id).first()
     if not env:
         raise HTTPException(status_code=404, detail="环境不存在")
+    changes = sorted(body.model_dump(exclude_unset=True).keys())
     for field in (
         "deploy_type",
         "registry_id",
@@ -562,6 +704,22 @@ def update_app_env(
         env.build_container_image = (body.build_container_image or "").strip() or None
     elif deploy_type != "git":
         env.build_container_image = None
+    if changes:
+        _audit_project(
+            db,
+            user,
+            request,
+            "app_env:update",
+            project_id=project_id,
+            resource_type="app_env",
+            resource_id=env_id,
+            detail={
+                "app_id": app_id,
+                "app_name": app.name,
+                "env_name": env.env_name,
+                "changes": changes,
+            },
+        )
     db.commit()
     db.refresh(env)
     return _env_out(db, env)
@@ -572,6 +730,7 @@ def delete_app_env(
     project_id: int,
     app_id: int,
     env_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("app:manage")),
 ):
@@ -582,6 +741,7 @@ def delete_app_env(
     env = db.query(AppEnv).filter(AppEnv.id == env_id, AppEnv.app_id == app_id).first()
     if not env:
         raise HTTPException(status_code=404, detail="任务不存在")
+    env_name = env.env_name
     active = (
         db.query(PipelineRun)
         .filter(
@@ -593,6 +753,16 @@ def delete_app_env(
     if active:
         raise HTTPException(status_code=409, detail="该任务有进行中的发布，请等待完成后再删除")
     run_count = db.query(PipelineRun).filter(PipelineRun.app_env_id == env_id).count()
+    _audit_project(
+        db,
+        user,
+        request,
+        "app_env:delete",
+        project_id=project_id,
+        resource_type="app_env",
+        resource_id=env_id,
+        detail={"app_id": app_id, "app_name": app.name, "env_name": env_name, "pipeline_runs": run_count},
+    )
     db.query(AppEnvHost).filter(AppEnvHost.app_env_id == env_id).delete(synchronize_session=False)
     db.query(AppEnvNode).filter(AppEnvNode.app_env_id == env_id).delete(synchronize_session=False)
     db.delete(env)

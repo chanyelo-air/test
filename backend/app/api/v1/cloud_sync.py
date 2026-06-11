@@ -1,12 +1,12 @@
 """云主机同步 API。"""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_project_id
 from app.core.database import get_db
 from app.middleware.permissions import require_permission
-from app.models import CloudSyncMode, CloudSyncRule, Credential
+from app.models import CloudSyncMode, CloudSyncRule, Credential, User
 from app.schemas import (
     CloudRegionsOut,
     CloudSyncRequest,
@@ -18,8 +18,33 @@ from app.schemas import (
 )
 from app.services.cmdb_service import ALIYUN_REGIONS, TENCENT_REGIONS, CmdbServiceError, execute_cloud_sync_rule, sync_cloud_hosts
 from app.services.project_scope import build_cmdb_node_label, get_node_or_404, get_project_node
+from app.services.audit_service import client_ip, record_audit
 
 router = APIRouter(prefix="/cmdb", tags=["CMDB"])
+
+
+def _audit_cloud(
+    db: Session,
+    actor: User,
+    request: Request | None,
+    project_id: int,
+    action: str,
+    *,
+    resource_id: str | int | None = None,
+    detail: dict | None = None,
+) -> None:
+    record_audit(
+        db,
+        user_id=actor.id,
+        action=action,
+        resource_type="cloud_sync",
+        resource_id=str(resource_id) if resource_id is not None else None,
+        project_id=project_id,
+        detail=detail,
+        ip_address=client_ip(request),
+        actor_username=actor.username,
+        commit=False,
+    )
 
 
 def _rule_out(db: Session, rule: CloudSyncRule) -> CloudSyncRuleOut:
@@ -86,9 +111,10 @@ def list_cloud_sync_rules(
 @router.post("/cloud-sync-rules", response_model=CloudSyncRuleOut, status_code=201)
 def create_cloud_sync_rule(
     body: CloudSyncRuleCreate,
+    request: Request,
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
-    _: object = Depends(require_permission("cmdb:manage")),
+    actor: User = Depends(require_permission("cmdb:manage")),
 ):
     _validate_rule_refs(
         db,
@@ -109,6 +135,23 @@ def create_cloud_sync_rule(
         is_enabled=body.is_enabled,
     )
     db.add(rule)
+    db.flush()
+    _audit_cloud(
+        db,
+        actor,
+        request,
+        project_id,
+        "cloud_sync:rule_create",
+        resource_id=rule.id,
+        detail={
+            "name": rule.name,
+            "provider": rule.provider,
+            "region": rule.region,
+            "node_id": rule.node_id,
+            "sync_mode": body.sync_mode,
+            "is_enabled": rule.is_enabled,
+        },
+    )
     db.commit()
     db.refresh(rule)
     return _rule_out(db, rule)
@@ -118,9 +161,10 @@ def create_cloud_sync_rule(
 def update_cloud_sync_rule(
     rule_id: int,
     body: CloudSyncRuleUpdate,
+    request: Request,
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
-    _: object = Depends(require_permission("cmdb:manage")),
+    actor: User = Depends(require_permission("cmdb:manage")),
 ):
     rule = db.query(CloudSyncRule).filter(
         CloudSyncRule.id == rule_id,
@@ -141,21 +185,39 @@ def update_cloud_sync_rule(
             provider=provider,
         )
 
+    changes: list[str] = []
     if body.name is not None:
         rule.name = body.name.strip()
+        changes.append("name")
     if body.provider is not None:
         rule.provider = body.provider
+        changes.append("provider")
     if body.credential_id is not None:
         rule.credential_id = body.credential_id
+        changes.append("credential_id")
     if body.region is not None:
         rule.region = body.region.strip()
+        changes.append("region")
     if body.node_id is not None:
         rule.node_id = body.node_id
+        changes.append("node_id")
     if body.sync_mode is not None:
         rule.sync_mode = CloudSyncMode.AUTO if body.sync_mode == "auto" else CloudSyncMode.MANUAL
+        changes.append("sync_mode")
     if body.is_enabled is not None:
         rule.is_enabled = body.is_enabled
+        changes.append("is_enabled")
 
+    if changes:
+        _audit_cloud(
+            db,
+            actor,
+            request,
+            project_id,
+            "cloud_sync:rule_update",
+            resource_id=rule.id,
+            detail={"name": rule.name, "provider": rule.provider, "changes": changes},
+        )
     db.commit()
     db.refresh(rule)
     return _rule_out(db, rule)
@@ -164,9 +226,10 @@ def update_cloud_sync_rule(
 @router.delete("/cloud-sync-rules/{rule_id}", response_model=MessageOut)
 def delete_cloud_sync_rule(
     rule_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
-    _: object = Depends(require_permission("cmdb:manage")),
+    actor: User = Depends(require_permission("cmdb:manage")),
 ):
     rule = db.query(CloudSyncRule).filter(
         CloudSyncRule.id == rule_id,
@@ -174,6 +237,15 @@ def delete_cloud_sync_rule(
     ).first()
     if not rule:
         raise HTTPException(status_code=404, detail="同步规则不存在")
+    _audit_cloud(
+        db,
+        actor,
+        request,
+        project_id,
+        "cloud_sync:rule_delete",
+        resource_id=rule.id,
+        detail={"name": rule.name, "provider": rule.provider, "region": rule.region},
+    )
     db.delete(rule)
     db.commit()
     return MessageOut(message="已删除")
@@ -182,9 +254,10 @@ def delete_cloud_sync_rule(
 @router.post("/cloud-sync-rules/{rule_id}/run", response_model=CmdbSyncResult)
 def run_cloud_sync_rule(
     rule_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
-    _: object = Depends(require_permission("cmdb:manage")),
+    actor: User = Depends(require_permission("cmdb:manage")),
 ):
     rule = db.query(CloudSyncRule).filter(
         CloudSyncRule.id == rule_id,
@@ -193,17 +266,36 @@ def run_cloud_sync_rule(
     if not rule:
         raise HTTPException(status_code=404, detail="同步规则不存在")
     try:
-        return execute_cloud_sync_rule(db, rule)
+        result = execute_cloud_sync_rule(db, rule)
     except CmdbServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _audit_cloud(
+        db,
+        actor,
+        request,
+        project_id,
+        "cloud_sync:run",
+        resource_id=rule.id,
+        detail={
+            "name": rule.name,
+            "provider": rule.provider,
+            "region": rule.region,
+            "created": result.get("created", 0),
+            "updated": result.get("updated", 0),
+            "total_fetched": result.get("total_fetched", 0),
+        },
+    )
+    db.commit()
+    return result
 
 
 @router.post("/sync/aliyun", response_model=CmdbSyncResult)
 def sync_aliyun_hosts(
     body: CloudSyncRequest,
+    request: Request,
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
-    _: object = Depends(require_permission("cmdb:manage")),
+    actor: User = Depends(require_permission("cmdb:manage")),
 ):
     _validate_rule_refs(
         db,
@@ -213,17 +305,36 @@ def sync_aliyun_hosts(
         provider="aliyun",
     )
     try:
-        return sync_cloud_hosts(db, "aliyun", body.credential_id, body.region, body.node_id)
+        result = sync_cloud_hosts(db, "aliyun", body.credential_id, body.region, body.node_id)
     except CmdbServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _audit_cloud(
+        db,
+        actor,
+        request,
+        project_id,
+        "cloud_sync:sync",
+        detail={
+            "provider": "aliyun",
+            "region": body.region,
+            "node_id": body.node_id,
+            "credential_id": body.credential_id,
+            "created": result.get("created", 0),
+            "updated": result.get("updated", 0),
+            "total_fetched": result.get("total_fetched", 0),
+        },
+    )
+    db.commit()
+    return result
 
 
 @router.post("/sync/tencent", response_model=CmdbSyncResult)
 def sync_tencent_hosts(
     body: CloudSyncRequest,
+    request: Request,
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
-    _: object = Depends(require_permission("cmdb:manage")),
+    actor: User = Depends(require_permission("cmdb:manage")),
 ):
     _validate_rule_refs(
         db,
@@ -233,6 +344,24 @@ def sync_tencent_hosts(
         provider="tencent",
     )
     try:
-        return sync_cloud_hosts(db, "tencent", body.credential_id, body.region, body.node_id)
+        result = sync_cloud_hosts(db, "tencent", body.credential_id, body.region, body.node_id)
     except CmdbServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _audit_cloud(
+        db,
+        actor,
+        request,
+        project_id,
+        "cloud_sync:sync",
+        detail={
+            "provider": "tencent",
+            "region": body.region,
+            "node_id": body.node_id,
+            "credential_id": body.credential_id,
+            "created": result.get("created", 0),
+            "updated": result.get("updated", 0),
+            "total_fetched": result.get("total_fetched", 0),
+        },
+    )
+    db.commit()
+    return result
