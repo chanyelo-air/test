@@ -22,8 +22,9 @@ OpsPlatform 是一套面向运维与研发团队的 **DevOps 运维平台**，�
 |------|------|
 | **工单** | 权限工单审批可选授权时长（1h～30d / 永久）；`AssetGrant.expires_at` 到期自动失效 |
 | **作业** | 定时作业（Cron）、全局模板市场（`job:manage`）；批量作业调度与执行记录 |
-| **安全** | CSRF 双提交 Cookie；WebSocket 仅 Cookie 鉴权；登录失败限速 **Redis 滑动窗口**；Webhook HTTPS + SSRF 拦截 |
-| **终端** | 会话录像异步写入 DB；Web 终端点击自动聚焦 |
+| **安全** | CSRF 双提交 Cookie；WebSocket 仅 Cookie 鉴权；登录失败限速 **Redis 滑动窗口**；Webhook HTTPS + SSRF 拦截；CSP 含 `wasm-unsafe-eval`（会话录像回放） |
+| **终端** | 会话录像异步写入 DB；asciinema 视频回放；Web 终端点击自动聚焦 |
+| **前端** | Inter 字体 `@fontsource/inter` 自托管至 `/assets`（无 Google CDN 外链） |
 | **CMDB** | 云同步「目标分组」支持**跨项目**全局选择；主机定时探活；任务配置权限与项目成员范围优化 |
 | **密钥中心** | 云 AK/SK、Git、仓库密钥支持**复制到其他项目**；SSH 私钥/密码不支持跨项目复制 |
 | **发布** | 发布审批按**任务环境**配置；Git/镜像 Tag 支持任务级过滤规则 |

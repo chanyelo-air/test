@@ -36,7 +36,7 @@ async function mountPlayer() {
   if (props.format === 'asciicast') {
     try {
       playerInstance = createAsciinemaPlayer(
-        { driver: 'recording', data: props.cast },
+        { data: props.cast },
         el,
         {
           autoPlay: true,
