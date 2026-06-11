@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
 from app.models import App, AppEnv, PipelineRun, Project, User
+from app.services.datetime_display import format_display_datetime
 from app.services.pipeline_approval import resolve_approval_webhook_config
 from app.services.redis_lock import claim_once
 from app.services.system_settings_service import get_cached, get_platform_branding
@@ -135,7 +136,7 @@ def build_result_payload(db: Session, run: PipelineRun) -> dict[str, Any]:
         "approved_by": approver.username if approver else None,
         "duration_seconds": duration,
         "duration_text": _format_duration(duration),
-        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        "finished_at": format_display_datetime(run.finished_at),
         "message": message,
     }
 

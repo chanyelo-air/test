@@ -485,6 +485,7 @@ class AppEnvOut(BaseModel):
 
 
 class AppEnvUpdate(BaseModel):
+    env_name: str | None = None
     deploy_type: str | None = None
     registry_id: int | None = None
     image_repo: str | None = None
@@ -513,6 +514,23 @@ class AppEnvUpdate(BaseModel):
     volumes: list[dict[str, Any]] | None = None
     host_ids: list[int] | None = None
     node_ids: list[int] | None = None
+
+
+class AppEnvCopyBody(BaseModel):
+    target_project_ids: list[int]
+
+
+class AppEnvCopyItemOut(BaseModel):
+    project_id: int
+    project_name: str
+    app_id: int
+    app_name: str
+    env_id: int
+    env_name: str
+
+
+class AppEnvCopyOut(BaseModel):
+    items: list[AppEnvCopyItemOut]
 
 
 class AppWithEnvsOut(AppOut):

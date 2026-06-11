@@ -205,6 +205,22 @@ export const projectApi = {
     ),
   createEnv: (projectId: number, appId: number, data: object) =>
     api.post(`/projects/${projectId}/apps/${appId}/envs`, data),
+  copyEnv: (
+    projectId: number,
+    appId: number,
+    envId: number,
+    data: { target_project_ids: number[] },
+  ) =>
+    api.post<{
+      items: Array<{
+        project_id: number
+        project_name: string
+        app_id: number
+        app_name: string
+        env_id: number
+        env_name: string
+      }>
+    }>(`/projects/${projectId}/apps/${appId}/envs/${envId}/copy`, data),
   updateEnv: (projectId: number, appId: number, envId: number, data: object) =>
     api.put(`/projects/${projectId}/apps/${appId}/envs/${envId}`, data),
   deleteEnv: (projectId: number, appId: number, envId: number) =>

@@ -12,6 +12,9 @@ from app.schemas import (
     AppCopyItemOut,
     AppCopyOut,
     AppCreate,
+    AppEnvCopyBody,
+    AppEnvCopyItemOut,
+    AppEnvCopyOut,
     AppEnvCreate,
     AppEnvOut,
     AppEnvUpdate,
@@ -128,6 +131,62 @@ _GIT_ENV_FIELDS = (
 )
 
 
+def _duplicate_app_env(db: Session, source: AppEnv, *, app_id: int, env_name: str) -> AppEnv:
+    validated_name = validate_env_code(db, env_name)
+    if db.query(AppEnv).filter(AppEnv.app_id == app_id, AppEnv.env_name == validated_name).first():
+        raise HTTPException(status_code=400, detail=f"该应用下已存在环境「{validated_name}」")
+    new_env = AppEnv(
+        app_id=app_id,
+        env_name=validated_name,
+        deploy_type=source.deploy_type,
+        registry_id=source.registry_id,
+        image_repo=source.image_repo,
+        git_repo_url=source.git_repo_url,
+        git_registry_id=getattr(source, "git_registry_id", None),
+        git_workdir=source.git_workdir,
+        git_ref_mode=getattr(source, "git_ref_mode", "both"),
+        git_ref_filter=getattr(source, "git_ref_filter", None),
+        image_tag_filter=getattr(source, "image_tag_filter", None),
+        build_language=getattr(source, "build_language", None),
+        build_language_version=getattr(source, "build_language_version", None),
+        auto_install_runtime=getattr(source, "auto_install_runtime", True),
+        build_container_image=getattr(source, "build_container_image", None),
+        build_script=getattr(source, "build_script", None),
+        publish_target=getattr(source, "publish_target", "remote"),
+        publish_mode=getattr(source, "publish_mode", "auto"),
+        approval_required=bool(getattr(source, "approval_required", False)),
+        binary_artifact_path=getattr(source, "binary_artifact_path", None),
+        deploy_script=source.deploy_script,
+        container_port=source.container_port,
+        health_check_url=source.health_check_url,
+        port_mappings=source.port_mappings,
+        network_mode=source.network_mode,
+        container_args=source.container_args,
+        env_vars=source.env_vars,
+        volumes=source.volumes,
+    )
+    db.add(new_env)
+    db.flush()
+    host_ids = [h.host_id for h in db.query(AppEnvHost).filter_by(app_env_id=source.id).all()]
+    node_ids = [n.node_id for n in db.query(AppEnvNode).filter_by(app_env_id=source.id).all()]
+    _set_env_bindings(db, new_env.id, host_ids, node_ids)
+    return new_env
+
+
+def _get_or_create_app_for_env_copy(db: Session, target_project: Project, source_app: App) -> App:
+    existing = db.query(App).filter(App.project_id == target_project.id, App.name == source_app.name).first()
+    if existing:
+        return existing
+    app = App(
+        project_id=target_project.id,
+        name=source_app.name,
+        description=source_app.description,
+    )
+    db.add(app)
+    db.flush()
+    return app
+
+
 def _copy_app_to_project(db: Session, source_app: App, target_project: Project) -> App:
     new_name = _unique_app_name(db, target_project.id, source_app.name)
     copied = App(
@@ -138,41 +197,7 @@ def _copy_app_to_project(db: Session, source_app: App, target_project: Project) 
     db.add(copied)
     db.flush()
     for env in db.query(AppEnv).filter(AppEnv.app_id == source_app.id).all():
-        new_env = AppEnv(
-            app_id=copied.id,
-            env_name=env.env_name,
-            deploy_type=env.deploy_type,
-            registry_id=env.registry_id,
-            image_repo=env.image_repo,
-            git_repo_url=env.git_repo_url,
-            git_registry_id=getattr(env, "git_registry_id", None),
-            git_workdir=env.git_workdir,
-            git_ref_mode=getattr(env, "git_ref_mode", "both"),
-            git_ref_filter=getattr(env, "git_ref_filter", None),
-            image_tag_filter=getattr(env, "image_tag_filter", None),
-            build_language=getattr(env, "build_language", None),
-            build_language_version=getattr(env, "build_language_version", None),
-            auto_install_runtime=getattr(env, "auto_install_runtime", True),
-            build_container_image=getattr(env, "build_container_image", None),
-            build_script=getattr(env, "build_script", None),
-            publish_target=getattr(env, "publish_target", "remote"),
-            publish_mode=getattr(env, "publish_mode", "auto"),
-            approval_required=bool(getattr(env, "approval_required", False)),
-            binary_artifact_path=getattr(env, "binary_artifact_path", None),
-            deploy_script=env.deploy_script,
-            container_port=env.container_port,
-            health_check_url=env.health_check_url,
-            port_mappings=env.port_mappings,
-            network_mode=env.network_mode,
-            container_args=env.container_args,
-            env_vars=env.env_vars,
-            volumes=env.volumes,
-        )
-        db.add(new_env)
-        db.flush()
-        host_ids = [h.host_id for h in db.query(AppEnvHost).filter_by(app_env_id=env.id).all()]
-        node_ids = [n.node_id for n in db.query(AppEnvNode).filter_by(app_env_id=env.id).all()]
-        _set_env_bindings(db, new_env.id, host_ids, node_ids)
+        _duplicate_app_env(db, env, app_id=copied.id, env_name=env.env_name)
     return copied
 
 
@@ -667,6 +692,17 @@ def update_app_env(
     env = db.query(AppEnv).filter(AppEnv.id == env_id, AppEnv.app_id == app_id).first()
     if not env:
         raise HTTPException(status_code=404, detail="环境不存在")
+    if body.env_name is not None:
+        new_env_name = validate_env_code(db, body.env_name)
+        if new_env_name != env.env_name:
+            conflict = (
+                db.query(AppEnv)
+                .filter(AppEnv.app_id == app_id, AppEnv.env_name == new_env_name, AppEnv.id != env_id)
+                .first()
+            )
+            if conflict:
+                raise HTTPException(status_code=400, detail=f"该应用下已存在环境「{new_env_name}」")
+            env.env_name = new_env_name
     changes = sorted(body.model_dump(exclude_unset=True).keys())
     for field in (
         "deploy_type",
@@ -723,6 +759,75 @@ def update_app_env(
     db.commit()
     db.refresh(env)
     return _env_out(db, env)
+
+
+@router.post("/{project_id}/apps/{app_id}/envs/{env_id}/copy", response_model=AppEnvCopyOut)
+def copy_app_env(
+    project_id: int,
+    app_id: int,
+    env_id: int,
+    body: AppEnvCopyBody,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("app:manage")),
+):
+    _require_project_member(db, user, project_id)
+    app = db.query(App).filter(App.id == app_id, App.project_id == project_id).first()
+    if not app:
+        raise HTTPException(status_code=404, detail="应用不存在")
+    env = db.query(AppEnv).filter(AppEnv.id == env_id, AppEnv.app_id == app_id).first()
+    if not env:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if not body.target_project_ids:
+        raise HTTPException(status_code=400, detail="请选择目标项目")
+
+    items: list[AppEnvCopyItemOut] = []
+    for target_id in dict.fromkeys(body.target_project_ids):
+        if target_id == project_id:
+            continue
+        target = db.query(Project).filter(Project.id == target_id, Project.is_active.is_(True)).first()
+        if not target:
+            raise HTTPException(status_code=404, detail=f"目标项目 {target_id} 不存在或已停用")
+        if not auth_engine.is_project_member(db, user, target_id):
+            raise HTTPException(status_code=403, detail=f"非项目「{target.name}」成员，无法复制")
+        target_app = _get_or_create_app_for_env_copy(db, target, app)
+        if db.query(AppEnv).filter(AppEnv.app_id == target_app.id, AppEnv.env_name == env.env_name).first():
+            raise HTTPException(
+                status_code=400,
+                detail=f"目标项目「{target.name}」的应用「{target_app.name}」已存在环境「{env.env_name}」",
+            )
+        new_env = _duplicate_app_env(db, env, app_id=target_app.id, env_name=env.env_name)
+        items.append(
+            AppEnvCopyItemOut(
+                project_id=target.id,
+                project_name=target.name,
+                app_id=target_app.id,
+                app_name=target_app.name,
+                env_id=new_env.id,
+                env_name=new_env.env_name,
+            )
+        )
+    if not items:
+        raise HTTPException(status_code=400, detail="未选择有效的目标项目")
+    _audit_project(
+        db,
+        user,
+        request,
+        "app_env:copy",
+        project_id=project_id,
+        resource_type="app_env",
+        resource_id=env_id,
+        detail={
+            "source_env_id": env_id,
+            "source_env_name": env.env_name,
+            "source_app_id": app_id,
+            "source_app_name": app.name,
+            "copied_count": len(items),
+            "targets": [item.model_dump() for item in items],
+        },
+    )
+    db.commit()
+    return AppEnvCopyOut(items=items)
 
 
 @router.delete("/{project_id}/apps/{app_id}/envs/{env_id}", response_model=MessageOut)

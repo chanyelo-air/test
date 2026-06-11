@@ -73,6 +73,7 @@ ACTION_LABELS: dict[str, str] = {
     "app:copy": "复制应用",
     "app_env:create": "创建任务环境",
     "app_env:update": "更新任务环境",
+    "app_env:copy": "复制任务环境",
     "app_env:delete": "删除任务环境",
 }
 

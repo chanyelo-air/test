@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models import App, AppEnv, PipelineRun, Project, User
+from app.services.datetime_display import format_display_datetime
 from app.services.system_settings_service import get_cached, get_platform_branding, global_webhook_configured
 from app.services.webhook_notify_service import WebhookNotifyError, post_webhook, resolve_webhook_type
 
@@ -94,7 +95,7 @@ def _build_webhook_payload(db: Session, run: PipelineRun, code: str) -> dict[str
         "image": f"{image_repo}:{run.image_tag}" if image_repo else run.image_tag,
         "triggered_by": user.username if user else None,
         "verification_code": code,
-        "expires_at": expires.isoformat() if expires else None,
+        "expires_at": format_display_datetime(expires),
         "message": (
             f"【发布审批】{app.name if app else '-'} / {env.env_name if env else '-'} "
             f"→ {image_repo}:{run.image_tag}，验证码 {code}，"

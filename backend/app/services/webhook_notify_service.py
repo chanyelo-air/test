@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 import httpx
 
 from app.core.url_safety import UnsafeUrlError, post_pinned_webhook, resolve_safe_webhook_target
+from app.services.datetime_display import format_display_datetime
 
 WEBHOOK_TYPES = ("auto", "generic", "wecom", "dingtalk")
 
@@ -90,7 +91,7 @@ def _wecom_approval_markdown(data: dict[str, Any], message: str) -> str:
             lines.append(f"> **任务 ID**：{data['run_id']}")
     lines.append(f"> **验证码**：<font color=\"warning\">**{data.get('verification_code') or '-'}**</font>")
     if data.get("expires_at"):
-        lines.append(f"> **过期时间**：{data['expires_at']}")
+        lines.append(f"> **过期时间**：{format_display_datetime(data['expires_at']) or data['expires_at']}")
     lines.append("")
     lines.append(message)
     return "\n".join(lines)
@@ -110,7 +111,7 @@ def _dingtalk_approval_markdown(data: dict[str, Any], message: str) -> str:
             lines.append(f"- **任务 ID**：{data['run_id']}")
     lines.append(f"- **验证码**：**{data.get('verification_code') or '-'}**")
     if data.get("expires_at"):
-        lines.append(f"- **过期时间**：{data['expires_at']}")
+        lines.append(f"- **过期时间**：{format_display_datetime(data['expires_at']) or data['expires_at']}")
     lines.append("")
     lines.append(message)
     return "\n".join(lines)

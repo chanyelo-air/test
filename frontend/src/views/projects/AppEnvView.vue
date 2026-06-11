@@ -26,6 +26,16 @@ const gitRegistries = ref<Array<{ id: number; name: string }>>([])
 const loading = ref(false)
 const saving = ref(false)
 const deleting = ref(false)
+const copying = ref(false)
+
+const copyDialogVisible = ref(false)
+const copySource = ref<any>(null)
+const copyTargetIds = ref<number[]>([])
+const allProjects = ref<any[]>([])
+
+const copyTargetOptions = computed(() =>
+  allProjects.value.filter((d) => d.is_active && d.id !== projectStore.currentProjectId),
+)
 
 const selectedAppId = ref<number | null>(null)
 const selectedEnvId = ref<number | null>(null)
@@ -69,11 +79,13 @@ const appSelectOptions = computed(() =>
 )
 
 const envNameOptions = computed(() => {
-  const used = new Set(envsInApp.value.map((env: any) => env.env_name))
-  if (isNewEnv.value) {
-    return envDefinitions.items.filter((item) => !used.has(item.code))
-  }
-  return envDefinitions.items
+  const currentId = editingEnv.value?.id
+  const used = new Set(
+    envsInApp.value
+      .filter((env: any) => env.id !== currentId)
+      .map((env: any) => env.env_name),
+  )
+  return envDefinitions.items.filter((item) => !used.has(item.code))
 })
 
 function availableEnvCode() {
@@ -232,6 +244,43 @@ function onAppChange(appId: number | null) {
   selectedAppId.value = appId
   selectedEnvId.value = null
   isNewEnv.value = false
+}
+
+function openCopyDialog(env: any) {
+  if (!selectedAppId.value || !selectedApp.value) return
+  if (!copyTargetOptions.value.length) {
+    ElMessage.warning('没有其他可用项目')
+    return
+  }
+  copySource.value = env
+  copyTargetIds.value = []
+  copyDialogVisible.value = true
+}
+
+async function confirmCopyEnv() {
+  if (!projectStore.currentProjectId || !selectedAppId.value || !copySource.value) return
+  if (!copyTargetIds.value.length) {
+    ElMessage.warning('请选择目标项目')
+    return
+  }
+  copying.value = true
+  try {
+    const { data } = await projectApi.copyEnv(
+      projectStore.currentProjectId,
+      selectedAppId.value,
+      copySource.value.id,
+      { target_project_ids: copyTargetIds.value },
+    )
+    const names = data.items
+      .map((i) => `${i.project_name}→${i.app_name}/${i.env_name}`)
+      .join('、')
+    ElMessage.success(`已复制到：${names}`)
+    copyDialogVisible.value = false
+  } catch (e: any) {
+    ElMessage.error(e.response?.data?.detail || '复制失败')
+  } finally {
+    copying.value = false
+  }
 }
 
 function editEnv(env: any) {
@@ -412,6 +461,12 @@ async function removeEnv(env: any) {
 onMounted(async () => {
   await Promise.all([loadRegistries(), loadCmdbTree(), loadGitRegistries(), envDefinitions.load()])
   await projectStore.fetchProjects()
+  try {
+    const { data } = await projectApi.list()
+    allProjects.value = data
+  } catch {
+    allProjects.value = []
+  }
   await loadApps()
 })
 
@@ -506,9 +561,10 @@ watch(() => projectStore.currentProjectId, () => {
             <span v-else>{{ formatEnvBindings(row) }}</span>
           </template>
         </el-table-column>
-        <el-table-column v-if="canManageApp" label="操作" width="120" fixed="right">
+        <el-table-column v-if="canManageApp" label="操作" width="168" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="editEnv(row)">编辑</el-button>
+            <el-button link type="primary" @click="openCopyDialog(row)">复制</el-button>
             <el-button link type="danger" :loading="deleting" @click="removeEnv(row)">删除</el-button>
           </template>
         </el-table-column>
@@ -531,6 +587,14 @@ watch(() => projectStore.currentProjectId, () => {
           <el-button
             v-if="editingEnv && canManageApp"
             link
+            type="primary"
+            @click="openCopyDialog(editingEnv)"
+          >
+            复制
+          </el-button>
+          <el-button
+            v-if="editingEnv && canManageApp"
+            link
             type="danger"
             :loading="deleting"
             @click="removeEnv(editingEnv)"
@@ -543,7 +607,7 @@ watch(() => projectStore.currentProjectId, () => {
 
       <el-form :model="envForm" label-width="110px" class="env-form">
         <el-form-item label="任务环境">
-          <el-select v-model="envForm.env_name" :disabled="!!editingEnv || !canManageApp" style="width: 240px">
+          <el-select v-model="envForm.env_name" :disabled="!canManageApp" style="width: 240px">
             <el-option
               v-for="opt in envNameOptions"
               :key="opt.code"
@@ -758,6 +822,40 @@ watch(() => projectStore.currentProjectId, () => {
       </el-form>
     </template>
   </el-card>
+
+  <el-dialog v-model="copyDialogVisible" title="复制任务到其他项目" width="480px" destroy-on-close>
+    <p v-if="copySource && selectedApp" class="copy-dialog-desc">
+      将复制应用「<strong>{{ selectedApp.name }}</strong>」下的任务
+      「<strong>{{ envDisplayName(copySource.env_name) }} ({{ copySource.env_name }})</strong>」
+      到所选项目（含发布方式、镜像/Git、脚本、主机绑定等）。
+      目标项目无同名应用时将自动创建。
+    </p>
+    <el-form label-width="90px">
+      <el-form-item label="目标项目" required>
+        <el-select
+          v-model="copyTargetIds"
+          multiple
+          filterable
+          placeholder="选择一个或多个项目"
+          style="width: 100%"
+        >
+          <el-option v-for="d in copyTargetOptions" :key="d.id" :label="d.name" :value="d.id" />
+        </el-select>
+        <p v-if="!copyTargetOptions.length" class="field-hint">没有其他可用项目</p>
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button @click="copyDialogVisible = false">取消</el-button>
+      <el-button
+        type="primary"
+        :loading="copying"
+        :disabled="!copyTargetIds.length"
+        @click="confirmCopyEnv"
+      >
+        确认复制
+      </el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -786,6 +884,12 @@ watch(() => projectStore.currentProjectId, () => {
 .select-option-meta {
   font-size: 12px;
   color: var(--el-text-color-secondary);
+}
+.copy-dialog-desc {
+  margin: 0 0 16px;
+  font-size: 14px;
+  color: var(--op-text-secondary, var(--el-text-color-secondary));
+  line-height: 1.6;
 }
 .field-hint {
   margin: 6px 0 0;
