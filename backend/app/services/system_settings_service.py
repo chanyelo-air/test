@@ -146,8 +146,11 @@ SETTING_GROUPS: list[dict[str, Any]] = [
              "placeholder": "留空表示不修改"},
             {"key": "pipeline_use_celery", "label": "启用 Celery 异步任务", "type": "bool"},
             {"key": "pipeline_celery_fallback_local", "label": "Worker 不可用时回退本地线程", "type": "bool"},
-            {"key": "celery_worker_concurrency", "label": "Worker 并发数（每容器）", "type": "int"},
-            {"key": "celery_worker_replicas", "label": "Worker 容器副本数", "type": "int"},
+            {"key": "celery_worker_concurrency", "label": "Worker 并发数（每容器）", "type": "int",
+             "hint": "每个 Celery 容器可同时执行的后台任务数；保存后需点击「应用 Celery 配置」重启 Worker 才生效。"
+                    "同一应用同时只能有 1 个发布（应用级锁），并发主要用于不同应用/作业并行。"},
+            {"key": "celery_worker_replicas", "label": "Worker 容器副本数", "type": "int",
+             "hint": "Celery 容器数量；保存后需点击「应用 Celery 配置」扩容/重启才生效。"},
         ],
     },
     {

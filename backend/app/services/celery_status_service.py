@@ -26,16 +26,30 @@ def pipeline_use_celery_enabled(db: Session) -> bool:
     return bool(get_cached("pipeline_use_celery", db))
 
 
-def inspect_celery_workers() -> tuple[bool, list[dict[str, str]]]:
+def inspect_celery_workers() -> tuple[bool, list[dict[str, str]], int | None, int | None]:
+    """返回 (在线, workers, 运行时 pool 并发, 当前活跃任务数)。"""
     try:
         from app.tasks.celery_app import apply_celery_config, celery_app
 
         apply_celery_config()
-        ping = celery_app.control.inspect(timeout=5).ping() or {}
+        inspect = celery_app.control.inspect(timeout=5)
+        ping = inspect.ping() or {}
+        stats = inspect.stats() or {}
+        active = inspect.active() or {}
     except Exception:
-        return False, []
+        return False, [], None, None
+
+    runtime_concurrency: int | None = None
+    for worker_stats in stats.values():
+        pool = worker_stats.get("pool") or {}
+        max_c = pool.get("max-concurrency")
+        if max_c is not None:
+            runtime_concurrency = int(max_c)
+            break
+
+    active_tasks = sum(len(tasks) for tasks in active.values())
     workers = [{"name": name, "status": "online"} for name in sorted(ping.keys())]
-    return bool(workers), workers
+    return bool(workers), workers, runtime_concurrency, active_tasks
 
 
 def get_celery_status(db: Session) -> dict[str, Any]:
@@ -44,9 +58,9 @@ def get_celery_status(db: Session) -> dict[str, Any]:
     redis_ok = redis_configured(db)
     broker_reachable = _broker_reachable(db) if enabled and redis_ok else False
     if enabled and broker_reachable:
-        worker_online, workers = inspect_celery_workers()
+        worker_online, workers, runtime_concurrency, active_tasks = inspect_celery_workers()
     else:
-        worker_online, workers = False, []
+        worker_online, workers, runtime_concurrency, active_tasks = False, [], None, None
     fallback_local = celery_fallback_local_enabled(db)
 
     if not enabled:
@@ -73,6 +87,8 @@ def get_celery_status(db: Session) -> dict[str, Any]:
         summary = f"运行容器 {running_count}/{replicas}，少于配置副本数。"
     elif enabled and broker_reachable and worker_online:
         summary = f"Celery 正常，运行容器 {running_count}/{replicas}。"
+        if runtime_concurrency is not None and runtime_concurrency != concurrency:
+            summary += f" 注意：Worker 实际并发 {runtime_concurrency}，与配置 {concurrency} 不一致，请点击「应用 Celery 配置」重启。"
 
     return {
         "enabled": enabled,
@@ -83,6 +99,8 @@ def get_celery_status(db: Session) -> dict[str, Any]:
         "worker_online": worker_online,
         "workers": [],
         "worker_concurrency": concurrency,
+        "worker_runtime_concurrency": runtime_concurrency,
+        "worker_active_tasks": active_tasks if active_tasks is not None else 0,
         "worker_replicas": replicas,
         "worker_process_count": len(workers),
         "running_container_count": running_count,

@@ -82,9 +82,12 @@ def _build_webhook_payload(db: Session, run: PipelineRun, code: str) -> dict[str
     user = db.query(User).filter(User.id == run.triggered_by).first()
     image_repo = env.image_repo if env else ""
     expires = run.approval_code_expires_at
+    build_number = getattr(run, "build_number", None)
     return {
         "event": "pipeline.approval_required",
         "run_id": run.id,
+        "build_number": build_number,
+        "build_id": getattr(run, "build_id", None),
         "project_id": run.project_id,
         "project_name": project.name if project else None,
         "app_id": run.app_id,

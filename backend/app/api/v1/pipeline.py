@@ -678,7 +678,7 @@ def trigger_pipeline(
         .filter(
             PipelineRun.project_id == project_id,
             PipelineRun.app_id == app.id,
-            PipelineRun.status.in_(("pending", "running")),
+            PipelineRun.status.in_(("pending", "queued", "running")),
         )
         .first()
     )
@@ -830,7 +830,7 @@ def rollback_to_version(
         .filter(
             PipelineRun.project_id == project_id,
             PipelineRun.app_id == app.id,
-            PipelineRun.status.in_(("pending", "running")),
+            PipelineRun.status.in_(("pending", "queued", "running")),
         )
         .first()
     )

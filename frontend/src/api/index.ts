@@ -976,6 +976,8 @@ export interface CeleryStatus {
   worker_online: boolean
   workers: CeleryWorkerStatus[]
   worker_concurrency: number
+  worker_runtime_concurrency?: number | null
+  worker_active_tasks?: number
   worker_replicas: number
   worker_process_count: number
   running_container_count: number

@@ -1234,6 +1234,8 @@ class CeleryStatusOut(BaseModel):
     worker_online: bool
     workers: list[CeleryWorkerStatusOut]
     worker_concurrency: int = 2
+    worker_runtime_concurrency: int | None = None
+    worker_active_tasks: int = 0
     worker_replicas: int = 1
     worker_process_count: int = 0
     running_container_count: int = 0

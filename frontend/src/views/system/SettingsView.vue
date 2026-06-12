@@ -83,12 +83,23 @@ const SOURCE_LABELS: Record<string, string> = {
   default: '系统默认',
 }
 
-const WEBHOOK_TYPE_OPTIONS = [
-  { label: '自动识别', value: 'auto' },
-  { label: '企业微信', value: 'wecom' },
-  { label: '钉钉', value: 'dingtalk' },
-  { label: '通用 JSON', value: 'generic' },
-]
+const WEBHOOK_TYPE_LABELS: Record<string, string> = {
+  auto: '自动识别',
+  wecom: '企业微信',
+  dingtalk: '钉钉',
+  generic: '通用 JSON',
+}
+
+function selectOptions(field: SystemSettingField): Array<{ label: string; value: string }> {
+  const opts = field.options ?? []
+  return opts.map((value) => ({
+    value,
+    label:
+      field.key === 'pipeline_approval_webhook_type'
+        ? WEBHOOK_TYPE_LABELS[value] ?? value
+        : value,
+  }))
+}
 
 const hasRestartFields = computed(() =>
   Boolean(activeGroup.value?.fields.some((f) => f.restart_required)),
@@ -286,21 +297,43 @@ async function save() {
   if (activeSection.value === 'env' && !validateEnvDefinitionsPayload()) {
     return
   }
+  const sectionKey = activeSection.value
+  if (sectionKey === 'celery') {
+    try {
+      await ElMessageBox.confirm(
+        '保存后将重启 Celery Worker 使并发/副本生效，进行中的任务可能中断，是否继续？',
+        '保存 Celery 配置',
+        { type: 'warning' },
+      )
+    } catch {
+      return
+    }
+  }
   saving.value = true
   try {
-    const sectionKey = activeSection.value
     const { data } = await settingsApi.update(buildPayload(sectionKey))
     groups.value = data.groups
-    ElMessage.success(hasRestartFields.value ? '已保存，部分配置需重启后端生效' : '已保存')
+    if (sectionKey === 'celery') {
+      const { data: applyData } = await settingsApi.applyCelery()
+      if (applyData.ok) {
+        ElMessage.success(applyData.message || '已保存并应用 Celery 配置')
+      } else {
+        ElMessageBox.alert(
+          applyData.message || '配置已保存，但 Worker 未能自动重启，请检查 docker.sock 挂载后手动点击「应用 Celery 配置」。',
+          '应用 Celery 配置',
+          { type: 'warning' },
+        )
+      }
+      await loadCeleryStatus()
+    } else {
+      ElMessage.success(hasRestartFields.value ? '已保存，部分配置需重启后端生效' : '已保存')
+    }
     await load()
     if (sectionKey === 'platform' || sectionKey === 'security') {
       await branding.load()
     }
     if (sectionKey === 'env') {
       await envDefinitions.load()
-    }
-    if (sectionKey === 'celery') {
-      await loadCeleryStatus()
     }
   } catch (e: any) {
     ElMessage.error(e.response?.data?.detail || '保存失败')
@@ -455,6 +488,20 @@ onMounted(async () => {
               <el-descriptions-item label="配置并发">
                 {{ celeryStatus.worker_concurrency }} / 容器
               </el-descriptions-item>
+              <el-descriptions-item label="实际并发">
+                <el-tag
+                  v-if="celeryStatus.worker_runtime_concurrency != null"
+                  :type="
+                    celeryStatus.worker_runtime_concurrency === celeryStatus.worker_concurrency
+                      ? 'success'
+                      : 'warning'
+                  "
+                  size="small"
+                >
+                  {{ celeryStatus.worker_runtime_concurrency }} / 容器
+                </el-tag>
+                <span v-else>—</span>
+              </el-descriptions-item>
               <el-descriptions-item label="配置副本">
                 {{ celeryStatus.worker_replicas }} 个容器
               </el-descriptions-item>
@@ -473,6 +520,9 @@ onMounted(async () => {
               <el-descriptions-item label="Worker 进程" :span="2">
                 <template v-if="celeryStatus.worker_online">
                   在线 {{ celeryStatus.worker_process_count }} 个
+                  <template v-if="(celeryStatus.worker_active_tasks ?? 0) > 0">
+                    ，执行中 {{ celeryStatus.worker_active_tasks }} 个任务
+                  </template>
                 </template>
                 <span v-else>未响应</span>
               </el-descriptions-item>
@@ -507,7 +557,7 @@ onMounted(async () => {
                 <template v-else-if="field.type === 'select'">
                   <el-select v-model="form[field.key]" :disabled="!canManage" style="width: 100%">
                     <el-option
-                      v-for="opt in WEBHOOK_TYPE_OPTIONS"
+                      v-for="opt in selectOptions(field)"
                       :key="opt.value"
                       :label="opt.label"
                       :value="opt.value"

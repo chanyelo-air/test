@@ -76,6 +76,16 @@ def _dingtalk_markdown(data: dict[str, Any], message: str) -> str:
     return _dingtalk_approval_markdown(data, message)
 
 
+def _approval_build_label(data: dict[str, Any]) -> str | None:
+    build_number = data.get("build_number")
+    if build_number is not None and str(build_number).strip() != "":
+        return f"#{build_number}"
+    build_id = data.get("build_id")
+    if build_id:
+        return str(build_id)
+    return None
+
+
 def _wecom_approval_markdown(data: dict[str, Any], message: str) -> str:
     lines = ["## 发布审批通知"]
     if data.get("event") == "pipeline.approval_test":
@@ -86,8 +96,9 @@ def _wecom_approval_markdown(data: dict[str, Any], message: str) -> str:
         lines.append(f"> **应用**：{data.get('app_name') or '-'} / {data.get('env_name') or '-'}")
         lines.append(f"> **镜像**：`{data.get('image') or '-'}`")
         lines.append(f"> **操作人**：{data.get('triggered_by') or '-'}")
-        if data.get("run_id"):
-            lines.append(f"> **任务 ID**：{data['run_id']}")
+        build_label = _approval_build_label(data)
+        if build_label:
+            lines.append(f"> **Build**：{build_label}")
     lines.append(f"> **验证码**：<font color=\"warning\">**{data.get('verification_code') or '-'}**</font>")
     if data.get("expires_at"):
         lines.append(f"> **过期时间**：{data['expires_at']}")
@@ -106,8 +117,9 @@ def _dingtalk_approval_markdown(data: dict[str, Any], message: str) -> str:
         lines.append(f"- **应用**：{data.get('app_name') or '-'} / {data.get('env_name') or '-'}")
         lines.append(f"- **镜像**：{data.get('image') or '-'}")
         lines.append(f"- **操作人**：{data.get('triggered_by') or '-'}")
-        if data.get("run_id"):
-            lines.append(f"- **任务 ID**：{data['run_id']}")
+        build_label = _approval_build_label(data)
+        if build_label:
+            lines.append(f"- **Build**：{build_label}")
     lines.append(f"- **验证码**：**{data.get('verification_code') or '-'}**")
     if data.get("expires_at"):
         lines.append(f"- **过期时间**：{data['expires_at']}")
@@ -141,8 +153,6 @@ def _wecom_result_markdown(data: dict[str, Any], message: str) -> str:
         lines.append(f"> **耗时**：{data['duration_text']}")
     if data.get("current_step"):
         lines.append(f"> **步骤**：{data['current_step']}")
-    if data.get("run_id"):
-        lines.append(f"> **任务 ID**：{data['run_id']}")
     lines.append(f"> **摘要**：{data.get('summary') or '-'}")
     lines.append("")
     lines.append(message)
@@ -164,8 +174,6 @@ def _dingtalk_result_markdown(data: dict[str, Any], message: str) -> str:
         lines.append(f"- **耗时**：{data['duration_text']}")
     if data.get("current_step"):
         lines.append(f"- **步骤**：{data['current_step']}")
-    if data.get("run_id"):
-        lines.append(f"- **任务 ID**：{data['run_id']}")
     lines.append(f"- **摘要**：{data.get('summary') or '-'}")
     lines.append("")
     lines.append(message)

@@ -15,6 +15,8 @@ celery_app.conf.update(
     enable_utc=True,
     imports=["app.tasks.pipeline_tasks", "app.tasks.job_tasks"],
     broker_connection_retry_on_startup=True,
+    # 长任务（编译/发布）避免单 Worker 预取过多任务导致其它槽位空闲
+    worker_prefetch_multiplier=1,
     broker_transport_options={
         "socket_connect_timeout": 10,
         "socket_timeout": 10,
