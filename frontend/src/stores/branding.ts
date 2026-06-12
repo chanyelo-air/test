@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { settingsApi, type PlatformBranding } from '@/api'
 import { setPlatformTimezone } from '@/utils/datetime'
+import { sanitizeLogoAbbr, resolveLogoUrl, sanitizeLogoUrl } from '@/utils/brandingText'
 
 const DEFAULTS: PlatformBranding = {
   name: 'OpsPlatform',
@@ -22,13 +23,18 @@ export const useBrandingStore = defineStore('branding', {
     loaded: false,
     fetchOk: false,
   }),
+  getters: {
+    safeLogoUrl(state): string | null {
+      return sanitizeLogoUrl(state.logo_url)
+    },
+  },
   actions: {
     apply(payload: PlatformBranding) {
       this.name = payload.name || DEFAULTS.name
       this.subtitle = payload.subtitle || DEFAULTS.subtitle
       this.tagline = payload.tagline || DEFAULTS.tagline
-      this.logo_abbr = payload.logo_abbr || DEFAULTS.logo_abbr
-      this.logo_url = payload.logo_url || null
+      this.logo_abbr = sanitizeLogoAbbr(payload.logo_abbr || DEFAULTS.logo_abbr)
+      this.logo_url = sanitizeLogoUrl(payload.logo_url)
       this.timezone = payload.timezone || DEFAULTS.timezone
       setPlatformTimezone(this.timezone)
       this.terminal_watermark_enabled =
@@ -41,10 +47,11 @@ export const useBrandingStore = defineStore('branding', {
     },
     applyFavicon() {
       let href: string
-      if (this.logo_url) {
-        href = this.logo_url.startsWith('http') ? this.logo_url : `${window.location.origin}${this.logo_url}`
+      const logoHref = resolveLogoUrl(this.logo_url)
+      if (logoHref) {
+        href = logoHref
       } else {
-        const abbr = (this.logo_abbr || 'OP').slice(0, 2).replace(/[<>&"']/g, '')
+        const abbr = sanitizeLogoAbbr(this.logo_abbr, 2)
         const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#2563eb"/><text x="16" y="21" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700" font-family="Inter,Arial,sans-serif">${abbr}</text></svg>`
         href = `data:image/svg+xml,${encodeURIComponent(svg)}`
       }

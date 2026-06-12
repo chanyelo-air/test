@@ -27,6 +27,15 @@ export async function ensureCsrfToken(fetcher: () => Promise<unknown>): Promise<
 }
 
 export const CSRF_HEADER = 'X-CSRF-Token'
+export const WS_CSRF_QUERY = 'csrf_token'
+
+/** WebSocket 无法带自定义头，将 CSRF token 附加到 URL query（双提交 Cookie）。 */
+export function appendCsrfQuery(url: string): string {
+  const csrf = readCsrfCookie()
+  if (!csrf) return url
+  const sep = url.includes('?') ? '&' : '?'
+  return `${url}${sep}${WS_CSRF_QUERY}=${encodeURIComponent(csrf)}`
+}
 
 const UNSAFE_METHODS = new Set(['post', 'put', 'patch', 'delete'])
 

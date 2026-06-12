@@ -152,9 +152,9 @@ router.beforeEach(async (to, from) => {
 
   // 主应用内点击 Web 终端菜单 → 新开浏览器窗口，不占用当前页
   if (to.path === '/terminal' && from.name && from.path !== '/terminal' && from.path !== '/login') {
-    openTerminalWindow(Object.fromEntries(
-      Object.entries(to.query).map(([k, v]) => [k, Array.isArray(v) ? v[0] : v ?? undefined]),
-    ))
+    const tabRaw = to.query.tab
+    const tab = (Array.isArray(tabRaw) ? tabRaw[0] : tabRaw) === 'sftp' ? 'sftp' : undefined
+    openTerminalWindow({ tab })
     return false
   }
 

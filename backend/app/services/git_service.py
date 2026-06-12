@@ -166,6 +166,8 @@ def render_deploy_script(
     workdir: str,
     repo_url: str,
 ) -> str:
+    from app.services.build_runner_service import render_script
+
     tag = ref if ref_type == "tag" else ""
     branch = ref if ref_type == "branch" else ""
     mapping = {
@@ -177,7 +179,4 @@ def render_deploy_script(
         "{workdir}": workdir,
         "{repo_url}": repo_url,
     }
-    rendered = template or ""
-    for key, value in mapping.items():
-        rendered = rendered.replace(key, value)
-    return rendered
+    return render_script(template, mapping)

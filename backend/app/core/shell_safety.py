@@ -201,16 +201,179 @@ def build_docker_rollback_command(app_name: str) -> str:
     )
 
 
+_BUILD_NUMBER_RE = re.compile(r"^[A-Za-z0-9._\-]+$")
+_IMAGE_REPO_RE = re.compile(r"^[a-z0-9][a-z0-9._\-/]*$", re.IGNORECASE)
+_FORBIDDEN_SCRIPT_PLACEHOLDERS = ("{registry_password}", "{registry_username}")
+_MAX_PIPELINE_SCRIPT_LEN = 256 * 1024
+
+
+def assert_build_number(value: str, *, label: str = "构建号") -> str:
+    text = (value or "").strip()
+    if not text:
+        raise ShellSafetyError(f"{label}不能为空")
+    if len(text) > 64:
+        raise ShellSafetyError(f"{label}过长")
+    if not _BUILD_NUMBER_RE.match(text):
+        raise ShellSafetyError(f"{label}格式无效")
+    return text
+
+
+def assert_path_literal(value: str, *, label: str = "路径", max_len: int = 2048) -> str:
+    text = (value or "").strip()
+    if not text:
+        raise ShellSafetyError(f"{label}不能为空")
+    if len(text) > max_len:
+        raise ShellSafetyError(f"{label}过长（最多 {max_len} 字符）")
+    if "\0" in text or "\n" in text or "\r" in text:
+        raise ShellSafetyError(f"{label}含非法字符")
+    if ".." in text:
+        raise ShellSafetyError(f"{label}不能包含 ..")
+    if re.search(r"[;|&`$(){}\\!\#'\"<>*?]", text):
+        raise ShellSafetyError(f"{label}含非法 shell 字符")
+    return text
+
+
+def assert_git_repo_url(url: str) -> str:
+    text = (url or "").strip()
+    if not text:
+        raise ShellSafetyError("Git 仓库地址不能为空")
+    if len(text) > 2048:
+        raise ShellSafetyError("Git 仓库地址过长")
+    if re.search(r"[\s;|&`$(){}\\!\#'\"\n\r\x00<>]", text):
+        raise ShellSafetyError("Git 仓库地址含非法字符")
+    if not (
+        text.startswith("http://")
+        or text.startswith("https://")
+        or text.startswith("git@")
+        or text.startswith("ssh://")
+    ):
+        raise ShellSafetyError("Git 仓库地址格式无效")
+    return text
+
+
+def assert_image_repo_path(value: str) -> str:
+    text = (value or "").strip()
+    if not text:
+        raise ShellSafetyError("镜像仓库路径不能为空")
+    if len(text) > 512:
+        raise ShellSafetyError("镜像仓库路径过长")
+    if _SHELL_METACHAR_RE.search(text):
+        raise ShellSafetyError("镜像仓库路径含非法 shell 字符")
+    if not _IMAGE_REPO_RE.match(text):
+        raise ShellSafetyError("镜像仓库路径格式无效")
+    return text
+
+
+def assert_publish_target(value: str) -> str:
+    text = (value or "").strip().lower()
+    if text not in ("local", "remote"):
+        raise ShellSafetyError("发布目标无效")
+    return text
+
+
+def assert_remote_hosts_literal(value: str) -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        segments = part.split(":")
+        if len(segments) != 3:
+            raise ShellSafetyError(f"远程主机列表格式无效: {part!r}")
+        name, host, port = segments
+        assert_shell_safe_value(name, label="主机名", max_len=128)
+        assert_shell_safe_value(host, label="主机地址", max_len=256)
+        if not port.isdigit() or not (1 <= int(port) <= 65535):
+            raise ShellSafetyError(f"端口无效: {port!r}")
+    return text
+
+
+def assert_registry_literal(value: str, *, label: str, max_len: int = 512) -> str:
+    text = (value or "").strip()
+    if not text:
+        return ""
+    if len(text) > max_len:
+        raise ShellSafetyError(f"{label}过长")
+    if _SHELL_METACHAR_RE.search(text):
+        raise ShellSafetyError(f"{label}含非法 shell 字符")
+    return text
+
+
+def validate_user_pipeline_script(script: str | None, *, label: str, required: bool = False) -> None:
+    """保存任务脚本时校验：长度、非法字符、禁止在脚本内嵌密码占位符。"""
+    text = (script or "").strip()
+    if not text:
+        if required:
+            raise ShellSafetyError(f"{label}不能为空")
+        return
+    if len(text) > _MAX_PIPELINE_SCRIPT_LEN:
+        raise ShellSafetyError(f"{label}过长（最多 {_MAX_PIPELINE_SCRIPT_LEN // 1024}KB）")
+    if "\0" in text:
+        raise ShellSafetyError(f"{label}含非法字符")
+    for placeholder in _FORBIDDEN_SCRIPT_PLACEHOLDERS:
+        if placeholder in text:
+            raise ShellSafetyError(
+                f"{label}请勿使用 {placeholder}，仓库凭据由平台在 Worker/编译容器侧 docker login，"
+                "脚本内请直接使用 docker pull/push"
+            )
+
+
 def validate_script_context(ctx: dict[str, str]) -> None:
-    """占位符替换进用户脚本前，校验关键字段不含 shell 元字符。"""
+    """占位符替换进用户脚本前，校验全部字段不含 shell 元字符。"""
     assert_docker_container_name(ctx.get("{app_name}", ""))
     assert_shell_safe_value(ctx.get("{env_name}", ""), label="任务环境", max_len=64)
-    ref = (ctx.get("{ref}") or "").strip()
-    if ref:
-        assert_git_ref(ref)
-    tag = (ctx.get("{tag}") or "").strip()
-    if tag:
-        assert_git_ref(tag)
-    image_tag = (ctx.get("{image_tag}") or "").strip()
-    if image_tag:
-        assert_git_ref(image_tag)
+
+    project_code = (ctx.get("{project_code}") or "").strip()
+    if project_code:
+        assert_shell_safe_value(project_code, label="项目标识", max_len=64)
+
+    for key, label in (("{build_id}", "构建号"), ("{build_number}", "构建号")):
+        val = (ctx.get(key) or "").strip()
+        if val:
+            assert_build_number(val, label=label)
+
+    for key in ("{ref}", "{tag}", "{branch}", "{git_tag}", "{image_tag}"):
+        val = (ctx.get(key) or "").strip()
+        if val:
+            assert_git_ref(val)
+
+    workdir = (ctx.get("{workdir}") or "").strip()
+    if workdir:
+        assert_path_literal(workdir, label="工作目录")
+
+    repo_url = (ctx.get("{repo_url}") or "").strip()
+    if repo_url:
+        assert_git_repo_url(repo_url)
+
+    publish_target = (ctx.get("{publish_target}") or "").strip()
+    if publish_target:
+        assert_publish_target(publish_target)
+
+    remote_hosts = (ctx.get("{remote_hosts}") or "").strip()
+    if remote_hosts:
+        assert_remote_hosts_literal(remote_hosts)
+
+    build_container_image = (ctx.get("{build_container_image}") or "").strip()
+    if build_container_image:
+        assert_docker_image_ref(build_container_image)
+
+    assert_registry_literal(ctx.get("{registry_host}", ""), label="镜像仓库主机")
+    assert_registry_literal(ctx.get("{registry_namespace}", ""), label="镜像仓库命名空间", max_len=256)
+    assert_registry_literal(ctx.get("{registry_url}", ""), label="镜像仓库 URL")
+    assert_registry_literal(ctx.get("{registry_username}", ""), label="镜像仓库用户名", max_len=256)
+    # registry_password 禁止写入脚本占位符，仅通过 export 环境变量注入
+
+
+def render_script_safe(template: str, mapping: dict[str, str]) -> str:
+    """校验占位符值后按 key 长度降序替换，敏感占位符自动 shlex.quote。"""
+    validate_script_context(mapping)
+    rendered = template or ""
+    quoted_keys = frozenset({"{registry_password}"})
+    for key in sorted(mapping.keys(), key=len, reverse=True):
+        value = mapping[key]
+        if key in quoted_keys and value:
+            value = shlex.quote(value)
+        rendered = rendered.replace(key, value)
+    return rendered

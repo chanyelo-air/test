@@ -5,6 +5,7 @@ import { Folder, Document, Upload, Refresh, HomeFilled } from '@element-plus/ico
 import { sftpApi, type SftpEntry } from '@/api'
 import { useBrandingStore } from '@/stores/branding'
 import { formatLocalDateTime } from '@/utils/datetime'
+import { joinRemotePath, isSftpPathError, safeRemoteName, assertSafeRemotePath } from '@/utils/sftpPath'
 
 const props = defineProps<{
   hostId: number
@@ -66,11 +67,16 @@ function formatTime(value?: string) {
 async function load(path = currentPath.value) {
   loading.value = true
   try {
-    const { data } = await sftpApi.list(props.hostId, path)
+    const safePath = assertSafeRemotePath(path)
+    const { data } = await sftpApi.list(props.hostId, safePath)
     currentPath.value = data.path
     parentPath.value = data.parent
     entries.value = data.entries
   } catch (err: any) {
+    if (isSftpPathError(err)) {
+      ElMessage.warning(err.message)
+      return
+    }
     ElMessage.error(err?.response?.data?.detail || '加载目录失败')
   } finally {
     loading.value = false
@@ -78,7 +84,11 @@ async function load(path = currentPath.value) {
 }
 
 function openPath(path: string) {
-  load(path)
+  try {
+    load(assertSafeRemotePath(path))
+  } catch (err) {
+    if (isSftpPathError(err)) ElMessage.warning(err.message)
+  }
 }
 
 function goParent() {
@@ -167,6 +177,10 @@ async function onUploadChange(ev: Event) {
     ElMessage.success('上传成功')
     await load()
   } catch (err: any) {
+    if (isSftpPathError(err)) {
+      ElMessage.warning(err.message)
+      return
+    }
     ElMessage.error(err?.response?.data?.detail || '上传失败，重新选择同一文件可续传')
   } finally {
     uploading.value = false
@@ -187,10 +201,19 @@ async function confirmMkdir() {
     ElMessage.warning('请输入目录名')
     return
   }
-  await sftpApi.mkdir(props.hostId, currentPath.value, mkdirName.value.trim())
-  ElMessage.success('目录已创建')
-  mkdirVisible.value = false
-  await load()
+  try {
+    const name = safeRemoteName(mkdirName.value.trim())
+    await sftpApi.mkdir(props.hostId, currentPath.value, name)
+    ElMessage.success('目录已创建')
+    mkdirVisible.value = false
+    await load()
+  } catch (err: any) {
+    if (isSftpPathError(err)) {
+      ElMessage.warning(err.message)
+      return
+    }
+    ElMessage.error(err?.response?.data?.detail || '创建目录失败')
+  }
 }
 
 async function renameEntry(row: SftpEntry) {
@@ -198,11 +221,20 @@ async function renameEntry(row: SftpEntry) {
     inputValue: row.name,
   })
   if (!value || value === row.name) return
-  const parent = row.path.slice(0, row.path.lastIndexOf('/')) || '/'
-  const newPath = parent === '/' ? `/${value}` : `${parent}/${value}`
-  await sftpApi.rename(props.hostId, row.path, newPath)
-  ElMessage.success('已重命名')
-  await load()
+  try {
+    const newName = safeRemoteName(value.trim())
+    const parent = row.path.slice(0, row.path.lastIndexOf('/')) || '/'
+    const newPath = joinRemotePath(parent, newName)
+    await sftpApi.rename(props.hostId, row.path, newPath)
+    ElMessage.success('已重命名')
+    await load()
+  } catch (err: any) {
+    if (isSftpPathError(err)) {
+      ElMessage.warning(err.message)
+      return
+    }
+    ElMessage.error(err?.response?.data?.detail || '重命名失败')
+  }
 }
 
 watch(

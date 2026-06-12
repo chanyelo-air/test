@@ -20,6 +20,7 @@ from app.core.shell_safety import (
     parse_port_mapping,
     split_docker_extra_args,
     validate_script_context,
+    validate_user_pipeline_script,
 )
 
 from app.models import App, AppEnv, Host, ImageRegistry, PipelineRun, Project
@@ -349,6 +350,7 @@ class PipelineService:
             if not script:
                 raise RuntimeError("未配置脚本")
             try:
+                validate_user_pipeline_script(script, label="编译/发布脚本", required=True)
                 validate_script_context(ctx_map)
             except ShellSafetyError as exc:
                 raise RuntimeError(str(exc)) from exc

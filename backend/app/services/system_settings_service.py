@@ -676,9 +676,16 @@ def global_webhook_configured(db: Session) -> bool:
     return bool((settings.pipeline_approval_webhook_url or "").strip())
 
 
+def _sanitize_logo_abbr(value: str, max_len: int = 4) -> str:
+    cleaned = "".join(c for c in (value or "") if c.isascii() and c.isalnum())
+    if cleaned:
+        return cleaned[:max_len].upper()
+    return "OP"
+
+
 def _resolve_logo_abbr(name: str, configured: str) -> str:
     if configured.strip():
-        return configured.strip()[:4].upper()
+        return _sanitize_logo_abbr(configured.strip(), 4)
     text = (name or "OP").strip()
     if not text:
         return "OP"

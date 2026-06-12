@@ -11,6 +11,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useBrandingStore } from '@/stores/branding'
 import { useTerminalStore } from '@/stores/terminal'
 import type { TerminalHost } from '@/utils/terminal'
+import { consumeTerminalPendingConnect } from '@/utils/openTerminalWindow'
 
 const route = useRoute()
 const router = useRouter()
@@ -45,10 +46,11 @@ const hostTypeLabel: Record<string, string> = {
 }
 
 function updateQuery() {
-  const query: Record<string, string> = {}
-  if (terminalStore.activeHostId) query.host_id = String(terminalStore.activeHostId)
-  if (modeTab.value === 'sftp') query.tab = 'sftp'
-  router.replace({ path: '/terminal', query })
+  if (modeTab.value === 'sftp') {
+    router.replace({ path: '/terminal', query: { tab: 'sftp' } })
+  } else {
+    router.replace({ path: '/terminal' })
+  }
 }
 
 function connectHost(host: TerminalHost, tab: 'terminal' | 'sftp' = 'terminal') {
@@ -75,20 +77,24 @@ async function resolveHost(hostId: number): Promise<TerminalHost | undefined> {
   return data.find((h: TerminalHost) => h.id === hostId)
 }
 
-async function openFromQuery() {
-  const raw = route.query.host_id
-  const hostId = Number(Array.isArray(raw) ? raw[0] : raw)
-  if (!hostId) return
+async function openPendingConnect(): Promise<boolean> {
+  const pending = consumeTerminalPendingConnect()
+  if (!pending) return false
 
-  const tabRaw = route.query.tab
-  const tab = (Array.isArray(tabRaw) ? tabRaw[0] : tabRaw) === 'sftp' ? 'sftp' : 'terminal'
-
-  const host = await resolveHost(hostId)
+  const host = await resolveHost(pending.hostId)
   if (!host) {
     ElMessage.warning('主机不存在或无权连接')
-    return
+    return true
   }
-  connectHost(host, tab)
+  connectHost(host, pending.tab ?? 'terminal')
+  return true
+}
+
+function initModeTabFromRoute() {
+  const tabRaw = route.query.tab
+  if ((Array.isArray(tabRaw) ? tabRaw[0] : tabRaw) === 'sftp') {
+    modeTab.value = 'sftp'
+  }
 }
 
 function restoreSessions() {
@@ -131,21 +137,12 @@ onMounted(async () => {
     await auth.fetchProfile()
   }
   branding.applyDocumentTitle('Web 终端')
+  initModeTabFromRoute()
   await nextTick()
-  if (route.query.host_id) {
-    await openFromQuery()
-  } else {
+  if (!(await openPendingConnect())) {
     restoreSessions()
   }
 })
-
-watch(
-  () => route.query.host_id,
-  (id) => {
-    if (!id || terminalStore.activeHostId === Number(id)) return
-    void openFromQuery()
-  },
-)
 </script>
 
 <template>

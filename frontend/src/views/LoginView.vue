@@ -65,7 +65,7 @@ async function onSubmit() {
     <aside class="login-brand">
       <div class="brand-content">
         <div class="brand-logo">
-          <img v-if="branding.logo_url" :src="branding.logo_url" alt="" class="brand-logo-img" />
+          <img v-if="branding.safeLogoUrl" :src="branding.safeLogoUrl" alt="" class="brand-logo-img" />
           <span v-else>{{ branding.logo_abbr }}</span>
         </div>
         <h1>{{ branding.name }}</h1>
@@ -84,7 +84,7 @@ async function onSubmit() {
       <div class="login-card">
         <div class="mobile-brand">
           <div class="mobile-brand-logo">
-            <img v-if="branding.logo_url" :src="branding.logo_url" alt="" />
+            <img v-if="branding.safeLogoUrl" :src="branding.safeLogoUrl" alt="" />
             <span v-else>{{ branding.logo_abbr }}</span>
           </div>
           <span class="mobile-brand-name">{{ branding.name }}</span>

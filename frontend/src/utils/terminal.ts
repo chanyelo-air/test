@@ -1,6 +1,7 @@
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
+import { appendCsrfQuery } from '@/utils/csrf'
 
 export interface TerminalHost {
   id: number
@@ -13,10 +14,11 @@ export interface TerminalHost {
   has_credential?: boolean
 }
 
-/** WebSocket 通过 HttpOnly Cookie 鉴权，不再在 URL 传 token */
+/** WebSocket：HttpOnly Cookie 鉴权 + query csrf_token 双提交 */
 export function terminalWsUrl(hostId: number): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  return `${proto}//${window.location.host}/api/v1/ws/ssh/${hostId}`
+  const base = `${proto}//${window.location.host}/api/v1/ws/ssh/${hostId}`
+  return appendCsrfQuery(base)
 }
 
 export class TerminalSession {
@@ -71,7 +73,7 @@ export class TerminalSession {
 
     this.ws.onerror = () => {
       if (!this.gotMessage) {
-        this.term.write('\r\n\r\n\x1b[31mWebSocket 连接异常，请确认后端服务已启动\x1b[0m\r\n')
+        this.term.write('\r\n\r\n\x1b[31mWebSocket 连接异常，请稍后重试\x1b[0m\r\n')
       }
     }
 

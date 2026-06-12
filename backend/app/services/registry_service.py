@@ -113,25 +113,29 @@ class RegistryService:
             results.append((target, code, out, err))
         return results
 
-    def script_env_vars(self, registry: ImageRegistry) -> dict[str, str]:
-        user, password = self._registry_auth(registry)
+    def script_env_vars_public(self, registry: ImageRegistry) -> dict[str, str]:
         host = self._registry_host(registry)
         return {
-            "REGISTRY_USERNAME": user,
-            "REGISTRY_PASSWORD": password,
             "REGISTRY_HOST": host,
             "REGISTRY_URL": (registry.registry_url or "").rstrip("/"),
             "REGISTRY_NAMESPACE": registry.namespace or "",
         }
 
-    def script_context_placeholders(self, registry: ImageRegistry) -> dict[str, str]:
-        env = self.script_env_vars(registry)
+    def script_env_vars(self, registry: ImageRegistry) -> dict[str, str]:
+        user, password = self._registry_auth(registry)
+        host = self._registry_host(registry)
         return {
-            "{registry_username}": env["REGISTRY_USERNAME"],
-            "{registry_password}": env["REGISTRY_PASSWORD"],
-            "{registry_host}": env["REGISTRY_HOST"],
-            "{registry_url}": env["REGISTRY_URL"],
-            "{registry_namespace}": env["REGISTRY_NAMESPACE"],
+            **self.script_env_vars_public(registry),
+            "REGISTRY_USERNAME": user,
+            "REGISTRY_PASSWORD": password,
+        }
+
+    def script_context_placeholders(self, registry: ImageRegistry) -> dict[str, str]:
+        pub = self.script_env_vars_public(registry)
+        return {
+            "{registry_host}": pub["REGISTRY_HOST"],
+            "{registry_url}": pub["REGISTRY_URL"],
+            "{registry_namespace}": pub["REGISTRY_NAMESPACE"],
         }
 
     def search_repositories(

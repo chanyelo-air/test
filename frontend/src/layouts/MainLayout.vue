@@ -95,7 +95,7 @@ function goProfile() {
     <el-aside width="232px" class="aside">
       <div class="logo">
         <div class="logo-mark">
-          <img v-if="branding.logo_url" :src="branding.logo_url" alt="" class="logo-img" />
+          <img v-if="branding.safeLogoUrl" :src="branding.safeLogoUrl" alt="" class="logo-img" />
           <span v-else>{{ branding.logo_abbr }}</span>
         </div>
         <div class="logo-text">

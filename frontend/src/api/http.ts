@@ -55,7 +55,9 @@ api.interceptors.response.use(
   (res) => res,
   async (error: AxiosError<{ detail?: string }>) => {
     if (error.code === 'ECONNABORTED') {
-      error.message = '请求超时，请确认后端服务已启动'
+      error.message = '请求超时，请稍后重试'
+    } else if (!error.response) {
+      error.message = '网络异常，请检查连接后重试'
     }
 
     const original = error.config as InternalAxiosRequestConfig & { _csrfRetried?: boolean }

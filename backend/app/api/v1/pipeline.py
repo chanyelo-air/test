@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_project_id, get_current_user
 from app.core.database import SessionLocal, get_db
 from app.core.auth_cookies import read_ws_access_token
+from app.core.csrf import verify_ws_csrf
 from app.core.security import decode_access_token
 from app.services.token_version_service import verify_token_payload_for_user
 from app.middleware.permissions import require_permission
@@ -883,6 +884,7 @@ def approve_pipeline(
     run_id: int,
     project_id: int,
     body: PipelineApprovalBody,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(require_permission("pipeline:approve")),
 ):
@@ -894,7 +896,8 @@ def approve_pipeline(
     _require_run_view(db, user, run)
     if run.status != "pending_approval":
         raise HTTPException(status_code=409, detail="该发布单不在待审批状态")
-    if not is_approval_allowed(run_id, user.id):
+    ip = client_ip(request)
+    if not is_approval_allowed(run_id, user.id, ip):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="验证码尝试过多，请稍后再试",
@@ -902,9 +905,9 @@ def approve_pipeline(
     try:
         verify_run_approval_code(run, body.verification_code)
     except PipelineApprovalError as exc:
-        record_approval_failure(run_id, user.id)
+        record_approval_failure(run_id, user.id, ip)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    clear_approval_failures(run_id, user.id)
+    clear_approval_failures(run_id, user.id, ip)
     if is_pipeline_locked(project_id, run.app_id):
         raise HTTPException(status_code=409, detail="该应用正在发布中，请稍后再试")
 
@@ -1063,9 +1066,11 @@ def cancel_pipeline(
 async def pipeline_websocket(
     websocket: WebSocket,
     run_id: int,
-    project_id: int = Query(...),
 ):
     await websocket.accept()
+    if not verify_ws_csrf(websocket):
+        await websocket.close(code=4403)
+        return
     access_token = read_ws_access_token(websocket)
     if not access_token:
         await websocket.close(code=4401)
@@ -1092,20 +1097,16 @@ async def pipeline_websocket(
         if not user or not verify_token_payload_for_user(payload, user):
             await websocket.close(code=4401)
             return
-        if not auth_engine.can_access_project(db, user, project_id, "access"):
+
+        run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
+        if not run:
+            await websocket.close(code=4404)
+            return
+        if not auth_engine.can_access_project(db, user, run.project_id, "access"):
             await websocket.close(code=4403)
             return
         if not user.is_superuser and not auth_engine.has_func_permission(user, "pipeline:view"):
             await websocket.close(code=4403)
-            return
-
-        run = (
-            db.query(PipelineRun)
-            .filter(PipelineRun.id == run_id, PipelineRun.project_id == project_id)
-            .first()
-        )
-        if not run:
-            await websocket.close(code=4404)
             return
         if not user.is_superuser and not auth_engine.has_app_scope(db, user, run.app_id):
             await websocket.close(code=4403)

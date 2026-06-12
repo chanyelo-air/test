@@ -24,6 +24,9 @@ def normalize_remote_path(path: str) -> str:
         return "/"
     if not raw.startswith("/"):
         raw = f"/{raw}"
+    for segment in raw.split("/"):
+        if segment == "..":
+            raise ValueError("非法路径")
     normalized = posixpath.normpath(raw)
     if normalized in ("", "."):
         return "/"

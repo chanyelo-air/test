@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.auth_cookies import read_ws_access_token
+from app.core.csrf import verify_ws_csrf
 from app.core.database import SessionLocal, get_db
 from app.core.security import decode_access_token
 from app.middleware.permissions import require_permission
@@ -36,6 +37,13 @@ class TerminalHostOut(HostOut):
 async def _handle_ssh_websocket(websocket: WebSocket, host_id: int):
     # Spug 模式：先 accept，再鉴权并推送可读错误
     await websocket.accept()
+
+    if not verify_ws_csrf(websocket):
+        await websocket.send_text(
+            "\r\n\x1b[31mCSRF 校验失败，请刷新页面后重试。\x1b[0m\r\n"
+        )
+        await websocket.close(code=4403)
+        return
 
     client_host = websocket.client.host if websocket.client else None
     client_ip = client_host or "unknown"

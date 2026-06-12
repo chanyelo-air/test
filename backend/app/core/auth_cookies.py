@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from fastapi import Request, Response
 
-from app.core.config import settings
-
-ACCESS_TOKEN_COOKIE = "ops_access_token"
-
-
-def _cookie_secure() -> bool:
-    return settings.cookie_secure
+from app.core.cookie_policy import (
+    ACCESS_TOKEN_COOKIE,
+    ACCESS_TOKEN_COOKIE_PATH,
+    auth_cookie_samesite,
+    resolve_cookie_secure,
+    session_max_age_seconds,
+)
 
 
 def set_access_token_cookie(response: Response, token: str) -> None:
@@ -18,19 +18,20 @@ def set_access_token_cookie(response: Response, token: str) -> None:
         key=ACCESS_TOKEN_COOKIE,
         value=token,
         httponly=True,
-        secure=_cookie_secure(),
-        samesite="lax",
-        max_age=settings.jwt_access_token_expire_minutes * 60,
-        path="/",
+        secure=resolve_cookie_secure(),
+        samesite=auth_cookie_samesite(),
+        max_age=session_max_age_seconds(),
+        path=ACCESS_TOKEN_COOKIE_PATH,
     )
 
 
 def clear_access_token_cookie(response: Response) -> None:
     response.delete_cookie(
         key=ACCESS_TOKEN_COOKIE,
-        path="/",
-        secure=_cookie_secure(),
-        samesite="lax",
+        path=ACCESS_TOKEN_COOKIE_PATH,
+        httponly=True,
+        secure=resolve_cookie_secure(),
+        samesite=auth_cookie_samesite(),
     )
 
 

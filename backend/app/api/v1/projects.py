@@ -29,6 +29,8 @@ from app.schemas import (
 )
 from app.services.auth_engine import auth_engine
 from app.services.app_env_service import count_env_hosts, resolve_env_hosts
+from app.core.shell_safety import ShellSafetyError, assert_docker_container_name
+from app.services.app_env_validation import shell_safety_http_detail, validate_app_env_fields
 
 router = APIRouter(prefix="/projects", tags=["项目空间"])
 
@@ -109,6 +111,37 @@ def _validate_git_registry(db: Session, registry_id: int | None) -> None:
         raise HTTPException(status_code=400, detail="Git 凭证不存在")
     if reg.provider != RegistryProvider.GIT:
         raise HTTPException(status_code=400, detail="请选择 Git 账号密码类型的仓库密钥")
+
+
+def _validate_app_name(name: str) -> None:
+    try:
+        assert_docker_container_name(name.strip())
+    except ShellSafetyError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _validate_app_env_payload(
+    deploy_type: str,
+    *,
+    build_script: str | None = None,
+    deploy_script: str | None = None,
+    build_container_image: str | None = None,
+    git_workdir: str | None = None,
+    git_repo_url: str | None = None,
+    image_repo: str | None = None,
+) -> None:
+    try:
+        validate_app_env_fields(
+            deploy_type=deploy_type,
+            build_script=build_script,
+            deploy_script=deploy_script,
+            build_container_image=build_container_image,
+            git_workdir=git_workdir,
+            git_repo_url=git_repo_url,
+            image_repo=image_repo,
+        )
+    except ShellSafetyError as exc:
+        raise HTTPException(status_code=400, detail=shell_safety_http_detail(exc)) from exc
 
 
 _GIT_ENV_FIELDS = (
@@ -365,6 +398,7 @@ def create_app(
     x_project_id: str | None = Header(default=None, alias="X-Project-Id"),
 ):
     _require_project_member(db, user, project_id)
+    _validate_app_name(body.name)
     app = App(
         project_id=project_id,
         name=body.name,
@@ -402,6 +436,7 @@ def update_app(
         raise HTTPException(status_code=404, detail="应用不存在")
     changes = sorted(body.model_dump(exclude_unset=True).keys())
     if body.name is not None:
+        _validate_app_name(body.name)
         app.name = body.name
     if body.description is not None:
         app.description = body.description
@@ -621,6 +656,15 @@ def create_app_env(
     _validate_env_bindings(deploy_type, publish_target, host_ids, node_ids)
     if deploy_type == "git":
         _validate_git_registry(db, body.git_registry_id)
+    _validate_app_env_payload(
+        deploy_type,
+        build_script=body.build_script,
+        deploy_script=body.deploy_script,
+        build_container_image=body.build_container_image,
+        git_workdir=body.git_workdir,
+        git_repo_url=body.git_repo_url,
+        image_repo=body.image_repo,
+    )
     env = AppEnv(
         app_id=app_id,
         env_name=env_name,
@@ -740,6 +784,15 @@ def update_app_env(
         env.build_container_image = (body.build_container_image or "").strip() or None
     elif deploy_type != "git":
         env.build_container_image = None
+    _validate_app_env_payload(
+        deploy_type,
+        build_script=env.build_script,
+        deploy_script=env.deploy_script,
+        build_container_image=env.build_container_image,
+        git_workdir=env.git_workdir,
+        git_repo_url=env.git_repo_url,
+        image_repo=env.image_repo,
+    )
     if changes:
         _audit_project(
             db,

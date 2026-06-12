@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from app.core.config import settings
+from app.core.cookie_policy import resolve_cookie_secure
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +41,7 @@ def validate_production_secrets() -> None:
         or len(settings.secret_key) < 32
     ):
         errors.append("SECRET_KEY 过弱或未配置")
-    if not settings.cookie_secure:
+    if not resolve_cookie_secure():
         errors.append("COOKIE_SECURE 在生产环境必须为 true（HTTPS 部署）")
     if errors:
         hint = "（docker compose 请把密钥写在项目根目录 .env，不是 backend/.env）"

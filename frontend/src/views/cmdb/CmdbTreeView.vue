@@ -402,13 +402,13 @@ function ensureHostAccess(row: any): TerminalHost | null {
 function openTerminal(row: any) {
   const host = ensureHostAccess(row)
   if (!host) return
-  openTerminalWindow({ host_id: String(host.id) })
+  openTerminalWindow({ hostId: host.id })
 }
 
 function openSftp(row: any) {
   const host = ensureHostAccess(row)
   if (!host) return
-  openTerminalWindow({ host_id: String(host.id), tab: 'sftp' })
+  openTerminalWindow({ hostId: host.id, tab: 'sftp' })
 }
 
 function triggerImport() {

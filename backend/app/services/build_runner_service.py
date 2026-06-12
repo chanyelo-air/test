@@ -35,12 +35,26 @@ from app.core.shell_safety import (
 _SCRIPT_SECRET_ENV_KEYS = frozenset({
     "REGISTRY_PASSWORD",
     "registry_password",
+    "REGISTRY_USERNAME",
+    "registry_username",
 })
 _SUBPROCESS_UTF8 = {"encoding": "utf-8", "errors": "replace"}
 
 
-def _env_for_shell_export(env: dict[str, str]) -> dict[str, str]:
+def _strip_secret_env_keys(env: dict[str, str]) -> dict[str, str]:
+    """从传入脚本子进程的环境变量中移除仓库凭据（登录由平台侧完成）。"""
     return {k: v for k, v in env.items() if k not in _SCRIPT_SECRET_ENV_KEYS}
+
+
+def _env_for_shell_export(env: dict[str, str]) -> dict[str, str]:
+    return _strip_secret_env_keys(env)
+
+
+def _build_subprocess_env(overlay: dict[str, str] | None = None) -> dict[str, str]:
+    merged = os.environ.copy()
+    if overlay:
+        merged.update(_strip_secret_env_keys(overlay))
+    return merged
 
 
 def _registry_credentials(env: dict[str, str]) -> tuple[str, str, str] | None:
@@ -180,9 +194,7 @@ def _run_argv(
     env: dict[str, str] | None = None,
     timeout: int = 3600,
 ) -> tuple[int, str, str]:
-    merged = os.environ.copy()
-    if env:
-        merged.update(env)
+    merged = _build_subprocess_env(env)
     proc = subprocess.run(
         argv,
         shell=False,
@@ -198,9 +210,7 @@ def _run_argv(
 
 
 def _run(cmd: str, *, cwd: Path | None = None, env: dict[str, str] | None = None, timeout: int = 3600):
-    merged = os.environ.copy()
-    if env:
-        merged.update(env)
+    merged = _build_subprocess_env(env)
     proc = subprocess.run(
         cmd,
         shell=True,
@@ -223,9 +233,7 @@ def _run_stream(
     timeout: int = 3600,
     on_line: Callable[[str], None] | None = None,
 ) -> tuple[int, str, str]:
-    merged = os.environ.copy()
-    if env:
-        merged.update(env)
+    merged = _build_subprocess_env(env)
     proc = subprocess.Popen(
         cmd,
         shell=True,
@@ -266,9 +274,7 @@ def _run_argv_stream(
     text_kwargs: dict[str, str] | None = None,
     run_id: int | None = None,
 ) -> tuple[int, str, str]:
-    merged = os.environ.copy()
-    if env:
-        merged.update(env)
+    merged = _build_subprocess_env(env)
     if on_line and log_cmd:
         on_line(log_cmd)
     proc = subprocess.Popen(
@@ -419,10 +425,9 @@ def _run_git(
 
 
 def render_script(template: str, mapping: dict[str, str]) -> str:
-    rendered = template or ""
-    for key, value in mapping.items():
-        rendered = rendered.replace(key, value)
-    return rendered
+    from app.core.shell_safety import render_script_safe
+
+    return render_script_safe(template, mapping)
 
 
 def build_script_context(

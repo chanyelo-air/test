@@ -40,7 +40,7 @@ class Settings(BaseSettings):
 
     jwt_secret_key: str = "change-me-jwt"
     jwt_algorithm: str = "HS256"
-    jwt_access_token_expire_minutes: int = 480
+    jwt_access_token_expire_minutes: int = 240
 
     aes_master_key: str = "change-me-32-byte-key-for-aes!!"
 
@@ -99,6 +99,12 @@ class Settings(BaseSettings):
             bval = str(bootstrap.get(key, "") or "").strip()
             if bval:
                 setattr(self, key, bval)
+        return self
+
+    @model_validator(mode="after")
+    def apply_security_defaults(self) -> "Settings":
+        if self.app_env.lower() in ("production", "prod"):
+            self.cookie_secure = True
         return self
 
     @property

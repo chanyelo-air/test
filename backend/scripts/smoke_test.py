@@ -180,14 +180,23 @@ def main() -> int:
         record_login_failure,
     )
 
-    clear_approval_failures(1, 1)
+    clear_approval_failures(1, 1, "127.0.0.1")
     for _ in range(5):
-        record_approval_failure(1, 1)
-    if not is_approval_allowed(1, 1):
-        ok("approval rate limit after 5 failures")
+        record_approval_failure(1, 1, "127.0.0.1")
+    if not is_approval_allowed(1, 1, "127.0.0.1"):
+        ok("approval rate limit after 5 failures (user+run)")
     else:
-        fail("approval rate limit", "should block")
-    clear_approval_failures(1, 1)
+        fail("approval rate limit", "should block user+run after 5 failures")
+    clear_approval_failures(1, 1, "127.0.0.1")
+
+    clear_approval_failures(2, 2, "10.0.0.1")
+    for _ in range(5):
+        record_approval_failure(2, 2, "10.0.0.1")
+    if not is_approval_allowed(2, 99, "10.0.0.1"):
+        ok("approval rate limit by IP per run after 5 failures")
+    else:
+        fail("approval rate limit ip+run", "should block same IP on same run")
+    clear_approval_failures(2, 2, "10.0.0.1")
 
     clear_login_failures("127.0.0.1", "rate_test")
     for _ in range(10):
@@ -197,6 +206,166 @@ def main() -> int:
     else:
         fail("login rate limit", "should block after 10 failures")
     clear_login_failures("127.0.0.1", "rate_test")
+
+    from app.core.shell_safety import ShellSafetyError, validate_script_context
+    from app.services.build_runner_service import render_script
+
+    bad_ctx = {
+        "{app_name}": "main;id",
+        "{env_name}": "prod",
+        "{build_id}": "1",
+        "{build_number}": "1",
+        "{ref}": "main",
+        "{tag}": "main",
+        "{branch}": "main",
+        "{git_tag}": "",
+        "{image_tag}": "main.1",
+        "{project_code}": "demo",
+        "{workdir}": "/tmp/ws",
+        "{repo_url}": "https://github.com/org/repo.git",
+        "{publish_target}": "local",
+        "{remote_hosts}": "",
+        "{build_container_image}": "",
+        "{registry_host}": "",
+        "{registry_namespace}": "",
+        "{registry_url}": "",
+        "{registry_username}": "",
+    }
+    try:
+        validate_script_context(bad_ctx)
+        fail("script context injection", "should reject shell metachar in app_name")
+    except ShellSafetyError:
+        ok("script context rejects shell metachar in app_name")
+
+    good_ctx = dict(bad_ctx)
+    good_ctx["{app_name}"] = "main_web"
+    try:
+        rendered = render_script("echo {app_name}", good_ctx)
+        if rendered == "echo main_web":
+            ok("render_script safe substitution")
+        else:
+            fail("render_script", repr(rendered))
+    except ShellSafetyError as exc:
+        fail("render_script good ctx", str(exc))
+
+    from app.services.build_runner_service import _env_for_shell_export, _build_subprocess_env
+
+    leaked = _env_for_shell_export(
+        {
+            "REGISTRY_HOST": "registry.example.com",
+            "REGISTRY_USERNAME": "admin",
+            "REGISTRY_PASSWORD": "secret",
+            "BUILD_ID": "1",
+        }
+    )
+    if "REGISTRY_PASSWORD" not in leaked and "REGISTRY_USERNAME" not in leaked and leaked.get("REGISTRY_HOST"):
+        ok("registry credentials stripped from script env export")
+    else:
+        fail("registry env strip", repr(leaked))
+    sub = _build_subprocess_env({"REGISTRY_PASSWORD": "secret", "BUILD_ID": "2"})
+    if "REGISTRY_PASSWORD" not in sub and sub.get("BUILD_ID") == "2":
+        ok("registry credentials stripped from subprocess env")
+    else:
+        fail("subprocess env strip", "REGISTRY_PASSWORD still present")
+
+    from app.core.csrf import WS_CSRF_QUERY, verify_ws_csrf
+
+    class _FakeWs:
+        def __init__(self, cookies: dict[str, str], query: dict[str, str]):
+            self.cookies = cookies
+            self.query_params = query
+
+    token = "test-csrf-token-value"
+    if not verify_ws_csrf(_FakeWs({}, {WS_CSRF_QUERY: token})):
+        ok("verify_ws_csrf rejects missing cookie")
+    else:
+        fail("verify_ws_csrf missing cookie", "should be False")
+
+    if not verify_ws_csrf(_FakeWs({"ops_csrf_token": token}, {})):
+        ok("verify_ws_csrf rejects missing query")
+    else:
+        fail("verify_ws_csrf missing query", "should be False")
+
+    if not verify_ws_csrf(_FakeWs({"ops_csrf_token": token}, {WS_CSRF_QUERY: "wrong"})):
+        ok("verify_ws_csrf rejects mismatch")
+    else:
+        fail("verify_ws_csrf mismatch", "should be False")
+
+    if verify_ws_csrf(_FakeWs({"ops_csrf_token": token}, {WS_CSRF_QUERY: token})):
+        ok("verify_ws_csrf accepts matching double-submit")
+    else:
+        fail("verify_ws_csrf match", "should be True")
+
+    from app.middleware.security_headers import CONTENT_SECURITY_POLICY as backend_csp
+    import re
+
+    repo_root = Path(__file__).resolve().parents[2]
+    frontend_csp_src = (repo_root / "frontend" / "csp.ts").read_text(encoding="utf-8")
+    csp_block = frontend_csp_src.split("export const CONTENT_SECURITY_POLICY")[1].split(
+        "export const CONTENT_SECURITY_POLICY_DEV"
+    )[0]
+    frontend_csp = "".join(re.findall(r'"([^"]*)"', csp_block))
+    if backend_csp == frontend_csp:
+        ok("frontend csp.ts matches backend SecurityHeadersMiddleware")
+    else:
+        fail("CSP consistency", "frontend/csp.ts != backend CONTENT_SECURITY_POLICY")
+
+    index_html = (repo_root / "frontend" / "index.html").read_text(encoding="utf-8")
+    if 'http-equiv="Content-Security-Policy"' in index_html and backend_csp in index_html.replace("\n", " "):
+        ok("index.html includes Content-Security-Policy meta")
+    else:
+        fail("index.html CSP meta", "missing or mismatched")
+
+    nginx_conf = (repo_root / "frontend" / "nginx.conf").read_text(encoding="utf-8")
+    if f'Content-Security-Policy "{backend_csp}"' in nginx_conf:
+        ok("nginx.conf Content-Security-Policy matches backend")
+    else:
+        fail("nginx CSP", "policy string mismatch")
+
+    from app.services.sftp_service import join_remote_path, normalize_remote_path
+
+    for raw in ("../../etc/passwd", "/../../etc/passwd", "/var/log/../etc/passwd"):
+        try:
+            normalize_remote_path(raw)
+            fail("SFTP path traversal", f"{raw!r} should be rejected")
+        except ValueError:
+            ok(f"SFTP normalize rejects {raw!r}")
+    if normalize_remote_path("/var/log/app") == "/var/log/app":
+        ok("SFTP normalize keeps valid path")
+    try:
+        join_remote_path("/tmp", "..")
+        fail("SFTP join_remote_path", "should reject .. name")
+    except ValueError:
+        ok("SFTP join_remote_path rejects .. segment")
+
+    from app.services.system_settings_service import _resolve_logo_abbr, _sanitize_logo_abbr
+
+    if _sanitize_logo_abbr('"><') == "OP":
+        ok("logo abbr rejects SVG injection chars")
+    else:
+        fail("logo abbr sanitize", "expected OP fallback")
+    if _sanitize_logo_abbr('Ab12">') == "AB12":
+        ok("logo abbr keeps alphanumeric")
+    else:
+        fail("logo abbr alphanumeric", _sanitize_logo_abbr('Ab12">'))
+    resolved = _resolve_logo_abbr("OpsPlatform", '"><svg/onload=alert(1)>')
+    if resolved.isalnum():
+        ok("configured logo abbr sanitized in branding API")
+    else:
+        fail("logo abbr configured", resolved)
+
+    from app.services.branding_url_safety import BrandingUrlError, sanitize_public_logo_url
+
+    for bad in ("javascript:alert(1)", "data:text/html,x", "https://evil.example/logo.png", "//evil.example/x"):
+        try:
+            sanitize_public_logo_url(bad)
+            fail("logo url sanitize", f"{bad!r} should be rejected")
+        except BrandingUrlError:
+            ok(f"logo url rejects {bad!r}")
+    if sanitize_public_logo_url("/api/v1/system/branding/logo") == "/api/v1/system/branding/logo":
+        ok("logo url allows branding API path")
+    else:
+        fail("logo url branding path", "unexpected")
 
     # logout
     r = client.post("/api/v1/auth/logout", headers=csrf_headers())

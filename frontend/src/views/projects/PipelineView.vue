@@ -729,7 +729,7 @@ function connectWs(run: PipelineRun) {
   // 先 HTTP 轮询，避免 WebSocket 鉴权/连接失败时日志停在空白
   startPolling(runId)
 
-  const url = pipelineWsUrl(projectStore.currentProjectId, runId)
+  const url = pipelineWsUrl(runId)
   ws = new WebSocket(url)
 
   const fallbackToPolling = () => {

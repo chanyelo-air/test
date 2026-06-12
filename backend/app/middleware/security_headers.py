@@ -7,7 +7,9 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from app.core.config import settings
+from app.core.cookie_policy import resolve_cookie_secure
 
+# 与 frontend/csp.ts、frontend/nginx.conf 保持一致
 _CSP = (
     "default-src 'self'; "
     "base-uri 'self'; "
@@ -23,6 +25,8 @@ _CSP = (
     "manifest-src 'self'"
 )
 
+CONTENT_SECURITY_POLICY = _CSP
+
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
@@ -36,7 +40,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "camera=(), microphone=(), geolocation=(), payment=()",
         )
         response.headers.setdefault("Content-Security-Policy", _CSP)
-        if settings.cookie_secure:
+        if resolve_cookie_secure():
             response.headers.setdefault(
                 "Strict-Transport-Security",
                 "max-age=31536000; includeSubDomains",

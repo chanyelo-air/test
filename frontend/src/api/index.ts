@@ -1,5 +1,7 @@
 import api from './http'
 import type { PermissionNavGroup } from '@/config/permissionNavGroups'
+import { appendCsrfQuery } from '@/utils/csrf'
+import { assertSafeRemotePath, safeRemoteName } from '@/utils/sftpPath'
 
 export interface SecretCopyItem {
   project_id: number
@@ -638,10 +640,11 @@ export const pipelineApi = {
     api.post<PipelineRun>(`/pipeline/runs/${runId}/reject`, data || {}, { params: { project_id: projectId } }),
 }
 
-export function pipelineWsUrl(projectId: number, runId: number): string {
+export function pipelineWsUrl(runId: number): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
   const host = window.location.host
-  return `${proto}//${host}/api/v1/pipeline/ws/${runId}?project_id=${projectId}`
+  const base = `${proto}//${host}/api/v1/pipeline/ws/${runId}`
+  return appendCsrfQuery(base)
 }
 
 export interface TerminalHost {
@@ -829,17 +832,25 @@ function sftpUploadStorageKey(hostId: number, path: string, file: File) {
 
 export const sftpApi = {
   list: (hostId: number, path = '/') =>
-    api.get<SftpListResult>(`/sftp/${hostId}/list`, { params: { path } }),
+    api.get<SftpListResult>(`/sftp/${hostId}/list`, { params: { path: assertSafeRemotePath(path) } }),
   mkdir: (hostId: number, path: string, name: string) =>
-    api.post(`/sftp/${hostId}/mkdir`, { path, name }),
+    api.post(`/sftp/${hostId}/mkdir`, { path: assertSafeRemotePath(path), name: safeRemoteName(name) }),
   rename: (hostId: number, oldPath: string, newPath: string) =>
-    api.post(`/sftp/${hostId}/rename`, { old_path: oldPath, new_path: newPath }),
+    api.post(`/sftp/${hostId}/rename`, {
+      old_path: assertSafeRemotePath(oldPath),
+      new_path: assertSafeRemotePath(newPath),
+    }),
   read: (hostId: number, path: string) =>
-    api.get<{ path: string; content: string; size: number }>(`/sftp/${hostId}/read`, { params: { path } }),
+    api.get<{ path: string; content: string; size: number }>(`/sftp/${hostId}/read`, {
+      params: { path: assertSafeRemotePath(path) },
+    }),
   write: (hostId: number, path: string, content: string) =>
-    api.put(`/sftp/${hostId}/write`, { path, content }),
+    api.put(`/sftp/${hostId}/write`, { path: assertSafeRemotePath(path), content }),
   download: async (hostId: number, path: string) => {
-    const res = await api.get(`/sftp/${hostId}/download`, { params: { path }, responseType: 'blob' })
+    const res = await api.get(`/sftp/${hostId}/download`, {
+      params: { path: assertSafeRemotePath(path) },
+      responseType: 'blob',
+    })
     return res.data as Blob
   },
   upload: (
@@ -851,7 +862,7 @@ export const sftpApi = {
     const form = new FormData()
     form.append('file', file)
     return api.post(`/sftp/${hostId}/upload`, form, {
-      params: { path },
+      params: { path: assertSafeRemotePath(path) },
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 0,
       onUploadProgress: (ev) => {
@@ -874,8 +885,8 @@ export const sftpApi = {
     uploadId?: string,
   ) =>
     api.post<SftpUploadInitResult>(`/sftp/${hostId}/upload/init`, {
-      path,
-      filename,
+      path: assertSafeRemotePath(path),
+      filename: safeRemoteName(filename),
       total_size: totalSize,
       upload_id: uploadId || undefined,
     }),

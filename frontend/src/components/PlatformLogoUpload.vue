@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { settingsApi } from '@/api'
 import { useBrandingStore } from '@/stores/branding'
+import { sanitizeLogoUrl } from '@/utils/brandingText'
 
 const props = defineProps<{
   modelValue?: string | null
@@ -18,7 +19,7 @@ const branding = useBrandingStore()
 const uploading = ref(false)
 const removing = ref(false)
 
-const previewUrl = computed(() => props.modelValue || branding.logo_url || '')
+const previewUrl = computed(() => sanitizeLogoUrl(props.modelValue || branding.logo_url) || '')
 const logoMaxMb = computed(() => branding.platform_logo_max_mb || 2)
 
 watch(
