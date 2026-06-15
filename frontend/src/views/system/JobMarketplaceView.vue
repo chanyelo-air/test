@@ -339,7 +339,7 @@ onMounted(loadAll)
 .page-desc {
   margin: 0 0 20px;
   font-size: 13px;
-  color: #606266;
+  color: var(--el-text-color-regular);
 }
 .admin-section + .admin-section {
   margin-top: 24px;

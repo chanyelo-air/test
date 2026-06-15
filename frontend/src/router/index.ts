@@ -95,6 +95,7 @@ const router = createRouter({
 
         { path: 'security/dangerous-rules', name: 'security-dangerous-rules', component: () => import('@/views/security/DangerousRulesView.vue') },
 
+
         { path: 'ops/terminal', redirect: '/terminal' },
 
       ],

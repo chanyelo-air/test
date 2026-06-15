@@ -27,6 +27,9 @@ const nodeForm = ref({ name: '', description: '' })
 
 const hostDialogVisible = ref(false)
 const editingHost = ref<any>(null)
+interface DockerEnvItem { key: string; value: string }
+interface DockerVolumeItem { source: string; target: string }
+
 const hostForm = ref({
   name: '',
   hostname: '',
@@ -37,6 +40,12 @@ const hostForm = ref({
   jump_host_id: null as number | null,
   inner_ip: '',
   outer_ip: '',
+  meta_json: '{}',
+  docker_network: '',
+  docker_env: [] as DockerEnvItem[],
+  docker_volumes: [] as DockerVolumeItem[],
+  docker_ports: [] as string[],
+  docker_args: '',
 })
 
 const bindDialogVisible = ref(false)
@@ -63,6 +72,9 @@ const syncForm = ref({
   region: '',
 })
 
+const sshCredentials = computed(() =>
+  credentials.value.filter((c) => c.cred_type === 'ssh_key' || c.cred_type === 'ssh_password'),
+)
 const cloudCredentials = computed(() =>
   credentials.value.filter(
     (c) => c.cred_type === 'cloud_aksk' && (!c.description || c.description === syncProvider.value),
@@ -253,6 +265,8 @@ function openHostDialog(host?: any) {
     return
   }
   editingHost.value = host || null
+  const meta = host?.meta || {}
+  const dc = meta.docker || {}
   hostForm.value = host
     ? {
         name: host.name,
@@ -264,6 +278,12 @@ function openHostDialog(host?: any) {
         jump_host_id: host.jump_host_id,
         inner_ip: host.inner_ip || '',
         outer_ip: host.outer_ip || '',
+        meta_json: JSON.stringify(meta, null, 2),
+        docker_network: dc.network || '',
+        docker_env: Object.entries(dc.env || {}).map(([k, v]) => ({ key: k, value: String(v) })),
+        docker_volumes: (dc.volumes || []).map((v: any) => typeof v === 'string' ? { source: v.split(':')[0], target: v.split(':')[1] || '' } : { source: v.source || '', target: v.target || '' }),
+        docker_ports: Array.isArray(dc.ports) ? [...dc.ports] : [],
+        docker_args: dc.args || '',
       }
     : {
         name: '',
@@ -275,6 +295,12 @@ function openHostDialog(host?: any) {
         jump_host_id: null,
         inner_ip: '',
         outer_ip: '',
+        meta_json: '{}',
+        docker_network: '',
+        docker_env: [] as { key: string; value: string }[],
+        docker_volumes: [] as { source: string; target: string }[],
+        docker_ports: [] as string[],
+        docker_args: '',
       }
   hostDialogVisible.value = true
 }
@@ -292,10 +318,40 @@ async function saveHost() {
     ElMessage.warning('内网主机必须选择跳板机')
     return
   }
+  let meta: any = null
+  if (hostForm.value.meta_json && hostForm.value.meta_json.trim()) {
+    try {
+      meta = JSON.parse(hostForm.value.meta_json)
+    } catch {
+      ElMessage.warning('主机扩展参数（JSON）格式不正确')
+      return
+    }
+  }
+  if (!meta) meta = {}
+  const docker: any = {}
+  if (hostForm.value.docker_network) docker.network = hostForm.value.docker_network
+  const env: Record<string, string> = {}
+  for (const e of hostForm.value.docker_env) {
+    if (e.key.trim()) env[e.key.trim()] = e.value
+  }
+  if (Object.keys(env).length) docker.env = env
+  const vols: string[] = []
+  for (const v of hostForm.value.docker_volumes) {
+    if (v.source.trim() && v.target.trim()) vols.push(`${v.source}:${v.target}`)
+  }
+  if (vols.length) docker.volumes = vols
+  if (hostForm.value.docker_ports.length) docker.ports = [...hostForm.value.docker_ports]
+  if (hostForm.value.docker_args) docker.args = hostForm.value.docker_args
+  if (Object.keys(docker).length) meta.docker = docker
+  else delete meta.docker
+  hostForm.value.meta_json = JSON.stringify(meta, null, 2)
+
+  const { meta_json, docker_network, docker_env, docker_volumes, docker_ports, docker_args, ...rest } = hostForm.value
   const payload = {
-    ...hostForm.value,
+    ...rest,
     inner_ip: hostForm.value.inner_ip || null,
     outer_ip: hostForm.value.outer_ip || null,
+    meta,
   }
   if (editingHost.value) {
     await cmdbApi.updateHost(editingHost.value.id, payload)
@@ -592,7 +648,7 @@ onMounted(async () => {
 
         <el-row :gutter="12" class="stats-row">
           <el-col :span="4">
-            <div class="mini-stat">
+            <div class="mini-stat mini-stat--primary">
               <span class="mini-stat-label">主机总数</span>
               <span class="mini-stat-value">{{ hostStats.total }}</span>
             </div>
@@ -610,7 +666,7 @@ onMounted(async () => {
             </div>
           </el-col>
           <el-col :span="4">
-            <div class="mini-stat">
+            <div class="mini-stat mini-stat--info">
               <span class="mini-stat-label">未探测</span>
               <span class="mini-stat-value">{{ hostStats.unknown }}</span>
             </div>
@@ -727,7 +783,7 @@ onMounted(async () => {
     </template>
   </el-dialog>
 
-  <el-dialog v-model="hostDialogVisible" :title="editingHost ? '编辑主机' : '添加主机'" width="560px">
+  <el-dialog v-model="hostDialogVisible" :title="editingHost ? '编辑主机' : '添加主机'" width="720px">
     <el-form label-width="90px">
       <el-form-item label="所属目录" required>
         <el-select v-model="hostForm.node_id" filterable style="width: 100%">
@@ -755,7 +811,7 @@ onMounted(async () => {
       </el-row>
       <el-form-item label="SSH 凭证" required>
         <el-select v-model="hostForm.credential_id" placeholder="必选" style="width: 100%">
-          <el-option v-for="c in credentials" :key="c.id" :label="c.name" :value="c.id" />
+          <el-option v-for="c in sshCredentials" :key="c.id" :label="c.name" :value="c.id" />
         </el-select>
       </el-form-item>
       <el-form-item v-if="hostForm.host_type === 'internal'" label="跳板机" required>
@@ -767,6 +823,52 @@ onMounted(async () => {
         <el-col :span="12"><el-form-item label="内网 IP"><el-input v-model="hostForm.inner_ip" /></el-form-item></el-col>
         <el-col :span="12"><el-form-item label="外网 IP"><el-input v-model="hostForm.outer_ip" /></el-form-item></el-col>
       </el-row>
+      <el-divider content-position="left">Docker 发布配置</el-divider>
+      <el-form-item label="网络模式">
+        <el-select v-model="hostForm.docker_network" clearable placeholder="继承任务环境配置" style="width: 100%">
+          <el-option label="bridge（默认）" value="bridge" />
+          <el-option label="host" value="host" />
+          <el-option label="none" value="none" />
+        </el-select>
+        <div class="form-hint">与任务环境配置冲突时，此配置优先</div>
+      </el-form-item>
+      <el-form-item label="环境变量">
+        <div style="width: 100%">
+          <div v-for="(item, i) in hostForm.docker_env" :key="i" style="display: flex; gap: 8px; margin-bottom: 4px">
+            <el-input v-model="item.key" placeholder="KEY" style="flex: 1" size="small" />
+            <el-input v-model="item.value" placeholder="value" style="flex: 2" size="small" />
+            <el-button size="small" @click="hostForm.docker_env.splice(i, 1)">×</el-button>
+          </div>
+          <el-button size="small" @click="hostForm.docker_env.push({ key: '', value: '' })">+ 添加</el-button>
+        </div>
+      </el-form-item>
+      <el-form-item label="数据卷">
+        <div style="width: 100%">
+          <div v-for="(item, i) in hostForm.docker_volumes" :key="i" style="display: flex; gap: 8px; margin-bottom: 4px">
+            <el-input v-model="item.source" placeholder="/host/path" style="flex: 1" size="small" />
+            <el-input v-model="item.target" placeholder="/container/path" style="flex: 1" size="small" />
+            <el-button size="small" @click="hostForm.docker_volumes.splice(i, 1)">×</el-button>
+          </div>
+          <el-button size="small" @click="hostForm.docker_volumes.push({ source: '', target: '' })">+ 添加</el-button>
+        </div>
+      </el-form-item>
+      <el-form-item label="端口映射">
+        <div style="width: 100%">
+          <div v-for="(_item, i) in hostForm.docker_ports" :key="i" style="display: flex; gap: 8px; margin-bottom: 4px">
+            <el-input v-model="hostForm.docker_ports[i]" placeholder="8080:80" style="flex: 1" size="small" />
+            <el-button size="small" @click="hostForm.docker_ports.splice(i, 1)">×</el-button>
+          </div>
+          <el-button size="small" @click="hostForm.docker_ports.push('')">+ 添加</el-button>
+        </div>
+      </el-form-item>
+      <el-form-item label="其他参数">
+        <el-input v-model="hostForm.docker_args" placeholder="--restart unless-stopped --memory 4g" />
+        <div class="form-hint">追加到 docker run 的额外参数，会覆盖而非继承任务环境配置的同项</div>
+      </el-form-item>
+      <el-form-item label="原始 JSON">
+        <el-input v-model="hostForm.meta_json" type="textarea" :rows="3" />
+        <div class="form-hint">所有元数据 JSON，保存时自动与上方 Docker 配置合并</div>
+      </el-form-item>
     </el-form>
     <template #footer>
       <el-button @click="hostDialogVisible = false">取消</el-button>
@@ -776,7 +878,7 @@ onMounted(async () => {
 
   <el-dialog v-model="bindDialogVisible" title="绑定 SSH 凭证" width="400px">
     <el-select v-model="bindCredId" placeholder="选择凭证" style="width: 100%">
-      <el-option v-for="c in credentials" :key="c.id" :label="c.name" :value="c.id" />
+      <el-option v-for="c in sshCredentials" :key="c.id" :label="c.name" :value="c.id" />
     </el-select>
     <template #footer>
       <el-button @click="bindDialogVisible = false">取消</el-button>
@@ -850,9 +952,9 @@ onMounted(async () => {
   cursor: pointer;
   border: 1px solid transparent;
 }
-.all-hosts-item:hover { background: #f8fafc; }
+.all-hosts-item:hover { background: var(--el-fill-color-light); }
 .all-hosts-item.active {
-  background: #eff6ff;
+  background: var(--el-color-primary-light-9);
   color: var(--op-primary);
   border-color: #bfdbfe;
   font-weight: 600;
@@ -866,14 +968,16 @@ onMounted(async () => {
 .move-hint { margin: 0 0 16px; font-size: 14px; color: var(--el-text-color-regular); }
 .sync-hint { margin: 0 0 16px; font-size: 13px; color: var(--op-text-secondary); line-height: 1.6; }
 .mini-stat {
-  background: #f8fafc;
+  background: var(--el-fill-color-light);
   border: 1px solid var(--op-border);
   border-radius: 8px;
   padding: 12px 16px;
 }
-.mini-stat--success { background: #ecfdf5; border-color: #a7f3d0; }
-.mini-stat--danger { background: #fef2f2; border-color: #fecaca; }
-.mini-stat--warn { background: #fffbeb; border-color: #fde68a; }
+.mini-stat--success { background: var(--el-color-success-light-5); border-color: var(--el-color-success-light-7); }
+.mini-stat--danger { background: var(--el-color-danger-light-5); border-color: var(--el-color-danger-light-7); }
+.mini-stat--warn { background: var(--el-color-warning-light-5); border-color: var(--el-color-warning-light-7); }
+.mini-stat--primary { background: var(--el-color-primary-light-5); border-color: var(--el-color-primary-light-7); }
+.mini-stat--info { background: var(--el-color-info-light-5); border-color: var(--el-color-info-light-7); }
 .mini-stat-label { display: block; font-size: 12px; color: var(--op-text-secondary); }
 .mini-stat-value { display: block; font-size: 22px; font-weight: 700; margin-top: 4px; color: var(--op-text); }
 </style>

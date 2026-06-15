@@ -1,0 +1,13 @@
+# Jinja2 template for K8s ConfigMap
+# Variables: name, namespace, data (dict of key/value pairs)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ name }}-config
+  namespace: {{ namespace }}
+  labels:
+    app: {{ name }}
+data:
+{% for key, value in data.items() %}
+  {{ key }}: "{{ value }}"
+{% endfor %}

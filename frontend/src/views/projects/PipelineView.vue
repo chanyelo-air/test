@@ -73,7 +73,8 @@ const GIT_STEPS_SPLIT = [
 
 function displayBuildNumber(run: PipelineRun | null) {
   if (!run) return '-'
-  return run.build_number ?? run.id
+  if (run.build_number != null && run.build_number > 0) return run.build_number
+  return '-'
 }
 
 function gitStepOrder(run: PipelineRun | null) {
@@ -317,6 +318,7 @@ function stepStatus(stepKey: string, run: PipelineRun | null) {
     run.deploy_type === 'git'
       ? gitStepOrder(run)
       : ['pull', 'backup', 'start', 'rollback']
+  const lastNormalStep = 'start'
   const cur = run.current_step || ''
   const curIdx = order.indexOf(cur)
   const idx = order.indexOf(stepKey)
@@ -325,7 +327,7 @@ function stepStatus(stepKey: string, run: PipelineRun | null) {
   if (run.status === 'success') return 'success'
   if (run.status === 'rolled_back') {
     if (stepKey === 'rollback') return 'success'
-    return idx <= order.indexOf('start') ? 'success' : 'wait'
+    return idx <= order.indexOf(lastNormalStep) ? 'success' : 'wait'
   }
 
   if (stepKey === 'rollback') {
@@ -336,7 +338,7 @@ function stepStatus(stepKey: string, run: PipelineRun | null) {
   }
 
   if (cur === 'rollback') {
-    return idx <= order.indexOf('start') ? 'success' : 'wait'
+    return idx <= order.indexOf(lastNormalStep) ? 'success' : 'wait'
   }
 
   if (run.status === 'failed' && cur === stepKey) return 'error'
@@ -1093,7 +1095,7 @@ onUnmounted(() => {
 
     <el-table v-else-if="activeEnvGroup" :data="filteredRuns" stripe class="run-table">
       <el-table-column label="#" width="56">
-        <template #default="{ row }">{{ row.build_number ?? row.id }}</template>
+        <template #default="{ row }">{{ displayBuildNumber(row) }}</template>
       </el-table-column>
       <el-table-column :label="activeDeployIsGit ? 'Git 引用' : '镜像版本'" min-width="200">
         <template #default="{ row }">
@@ -1289,7 +1291,7 @@ onUnmounted(() => {
       @current-change="(row: PipelineArtifactVersion | undefined) => { selectedRollbackVersion = row || null }"
     >
       <el-table-column label="Build" width="72">
-        <template #default="{ row }">#{{ row.build_number ?? row.run_id }}</template>
+        <template #default="{ row }">#{{ row.build_number && row.build_number > 0 ? row.build_number : row.run_id }}</template>
       </el-table-column>
       <el-table-column label="版本" min-width="200">
         <template #default="{ row }">
@@ -1471,7 +1473,7 @@ onUnmounted(() => {
   margin-bottom: 14px;
   padding: 10px 14px;
   border-radius: 8px;
-  background: #fff;
+  background: var(--el-bg-color);
   border: 1px solid var(--el-border-color-lighter);
 }
 .filter-label {
@@ -1597,7 +1599,7 @@ onUnmounted(() => {
   width: 100%;
 }
 .run-table :deep(.el-table__header th) {
-  background: #f8fafc;
+  background: var(--el-fill-color-light);
 }
 .pipeline-drawer :deep(.el-drawer__body) {
   padding: 0 20px 20px;
@@ -1630,7 +1632,7 @@ onUnmounted(() => {
   padding: 16px;
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 10px;
-  background: linear-gradient(180deg, #f8fafc 0%, #fff 100%);
+  background: var(--el-fill-color-light);
 }
 .run-summary-top {
   display: flex;
@@ -1687,7 +1689,7 @@ onUnmounted(() => {
   margin-top: 12px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #fffbeb;
+  background: var(--el-color-warning-light-9);
   border: 1px solid #fde68a;
   font-size: 13px;
   color: #92400e;
@@ -1695,7 +1697,7 @@ onUnmounted(() => {
 .approval-pending-banner {
   padding: 12px 14px;
   border-radius: 8px;
-  background: #fffbeb;
+  background: var(--el-color-warning-light-9);
   border: 1px solid #fde68a;
   color: #b45309;
   font-size: 13px;
@@ -1705,7 +1707,7 @@ onUnmounted(() => {
   align-items: flex-start;
   padding: 14px 8px;
   border-radius: 10px;
-  background: #f8fafc;
+  background: var(--el-fill-color-light);
   border: 1px solid var(--el-border-color-lighter);
 }
 .step-bar-item {
@@ -1724,7 +1726,7 @@ onUnmounted(() => {
 .step-bar-line {
   flex: 1;
   height: 2px;
-  background: #dcdfe6;
+  background: var(--el-border-color);
 }
 .step-bar-item.is-success .step-bar-line {
   background: var(--el-color-success);
@@ -1742,8 +1744,8 @@ onUnmounted(() => {
   justify-content: center;
   font-size: 12px;
   font-weight: 600;
-  background: #fff;
-  border: 2px solid #dcdfe6;
+  background: var(--el-bg-color);
+  border: 2px solid var(--el-border-color);
   color: var(--el-text-color-secondary);
   z-index: 1;
 }
@@ -1754,7 +1756,7 @@ onUnmounted(() => {
 }
 .step-bar-item.is-process .step-bar-dot {
   border-color: var(--el-color-warning);
-  background: #fff;
+  background: var(--el-bg-color);
   color: var(--el-color-warning);
 }
 .step-bar-item.is-error .step-bar-dot {

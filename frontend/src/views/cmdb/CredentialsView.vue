@@ -20,7 +20,7 @@ const auth = useAuthStore()
 const projectStore = useProjectStore()
 const canManage = computed(() => auth.hasPermission('credential:manage'))
 
-const COPYABLE_CRED_TYPES = new Set(['cloud_aksk'])
+const COPYABLE_CRED_TYPES = new Set(['cloud_aksk', 'kubeconfig'])
 
 function canCopyCredential(row: CredentialRow) {
   return COPYABLE_CRED_TYPES.has(row.cred_type)
@@ -52,11 +52,13 @@ const form = ref({
 
 const isSshKey = computed(() => form.value.cred_type === 'ssh_key')
 const isCloudAkSk = computed(() => form.value.cred_type === 'cloud_aksk')
+const isKubeconfig = computed(() => form.value.cred_type === 'kubeconfig')
 
 const CRED_TYPE_LABELS: Record<string, string> = {
   ssh_key: 'SSH 私钥',
   ssh_password: 'SSH 密码',
   cloud_aksk: '云 AK/SK',
+  kubeconfig: 'Kubeconfig',
 }
 
 async function load() {
@@ -288,11 +290,12 @@ onMounted(async () => {
         <el-input v-model="form.name" placeholder="如：生产环境阿里云 AK" />
       </el-form-item>
       <el-form-item label="类型" required>
-        <el-select v-model="form.cred_type" :disabled="!!editing">
-          <el-option label="SSH 私钥" value="ssh_key" />
-          <el-option label="SSH 密码" value="ssh_password" />
-          <el-option label="云 AK/SK" value="cloud_aksk" />
-        </el-select>
+          <el-select v-model="form.cred_type" :disabled="!!editing">
+            <el-option label="SSH 私钥" value="ssh_key" />
+            <el-option label="SSH 密码" value="ssh_password" />
+            <el-option label="云 AK/SK" value="cloud_aksk" />
+            <el-option label="Kubeconfig" value="kubeconfig" />
+          </el-select>
       </el-form-item>
       <template v-if="isCloudAkSk">
         <el-form-item label="云厂商" required>
@@ -316,6 +319,23 @@ onMounted(async () => {
               :placeholder="editing ? '留空表示不修改' : 'AccessKey Secret'"
             />
             <CopyTextButton v-if="form.secret_key" :text="form.secret_key" label="SecretKey" />
+          </div>
+        </el-form-item>
+      </template>
+      <template v-else-if="isKubeconfig">
+        <el-form-item label="Kubeconfig" :required="!editing">
+          <div class="textarea-with-copy">
+          <el-input
+            v-model="form.secret"
+            type="textarea"
+            :rows="12"
+            :placeholder="
+              editing
+                ? '留空表示不修改'
+                : 'apiVersion: v1\nkind: Config\nclusters:\n- cluster:\n    server: https://...\n  name: ...\n...'
+            "
+          />
+            <CopyTextButton v-if="form.secret" :text="form.secret" label="Kubeconfig" />
           </div>
         </el-form-item>
       </template>
@@ -379,6 +399,14 @@ onMounted(async () => {
         show-icon
         style="margin-bottom: 16px"
         title="云 AK/SK 用于全局配置中的云主机同步规则，需具备只读云 API 权限"
+      />
+      <el-alert
+        v-if="isKubeconfig"
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 16px"
+        title="Kubeconfig 凭证内容为标准的 kubeconfig YAML 文件，用于 K8s 集群认证"
       />
     </el-form>
     <template #footer>

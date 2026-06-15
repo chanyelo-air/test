@@ -47,11 +47,26 @@ export interface EditionInfo {
   features: Record<string, boolean>
 }
 
+export interface AppEnvHostBinding {
+  id?: number
+  host_id: number
+  host_name?: string | null
+  config: Record<string, unknown> | null
+}
+
+export interface AppEnvNodeBinding {
+  id?: number
+  node_id: number
+  node_name?: string | null
+  node_path?: string | null
+  config: Record<string, unknown> | null
+}
+
 export interface AppEnv {
   id: number
   app_id: number
   env_name: string
-  deploy_type?: 'docker' | 'git'
+  deploy_type?: 'docker' | 'git' | 'k8s'
   registry_id?: number | null
   registry_name?: string | null
   image_repo?: string
@@ -72,16 +87,93 @@ export interface AppEnv {
   approval_required?: boolean
   binary_artifact_path?: string | null
   deploy_script?: string | null
+  // k8s deployment fields
+  kubeconfig_id?: number | null
+  kubeconfig_context?: string | null
+  k8s_namespace?: string | null
+  k8s_service_enabled?: boolean
+  k8s_service_type?: string | null
+  k8s_service_port?: number | null
+  k8s_replicas?: number
+  k8s_strategy?: string
+  k8s_canary_weight?: number | null
+  k8s_health_check_path?: string | null
+  k8s_readiness_probe_delay?: number | null
+  k8s_configmap_enabled?: boolean
+  k8s_configmap_data?: Record<string, unknown> | null
+  k8s_pvc_enabled?: boolean
+  k8s_pvc_size?: string | null
+  k8s_pvc_storage_class?: string | null
+  k8s_volume_mount_path?: string | null
+  image_pull_secret_name?: string | null
   container_port?: number
   health_check_url?: string
   port_mappings?: string
   network_mode?: string
   container_args?: string
+  env_vars?: Record<string, string> | null
+  volumes?: Array<{ source: string; target: string }> | null
   host_ids: number[]
   node_ids?: number[]
   host_names?: string[]
   node_names?: string[]
+  host_bindings?: AppEnvHostBinding[]
+  node_bindings?: AppEnvNodeBinding[]
   resolved_host_count?: number
+}
+
+export interface AppEnvCreate {
+  deploy_type?: 'docker' | 'git' | 'k8s'
+  env_name: string
+  registry_id?: number | null
+  image_repo?: string
+  git_repo_url?: string
+  git_registry_id?: number | null
+  git_workdir?: string
+  git_ref_mode?: 'tag' | 'branch' | 'both'
+  git_ref_filter?: string
+  image_tag_filter?: string
+  build_language?: string
+  build_language_version?: string
+  auto_install_runtime?: boolean
+  build_container_image?: string
+  build_script?: string
+  publish_target?: 'local' | 'remote'
+  publish_mode?: string
+  approval_required?: boolean
+  deploy_online_hosts_only?: boolean
+  binary_artifact_path?: string
+  deploy_script?: string
+  // k8s deployment fields
+  kubeconfig_id?: number | null
+  kubeconfig_context?: string | null
+  k8s_namespace?: string | null
+  k8s_service_enabled?: boolean
+  k8s_service_type?: string | null
+  k8s_service_port?: number | null
+  k8s_replicas?: number
+  k8s_strategy?: string
+  k8s_canary_weight?: number | null
+  k8s_health_check_path?: string | null
+  k8s_readiness_probe_delay?: number | null
+  k8s_configmap_enabled?: boolean
+  k8s_configmap_data?: Record<string, unknown> | null
+  k8s_pvc_enabled?: boolean
+  k8s_pvc_size?: string | null
+  k8s_pvc_storage_class?: string | null
+  k8s_volume_mount_path?: string | null
+  image_pull_secret_name?: string | null
+  container_port?: number
+  health_check_url?: string
+  port_mappings?: string
+  network_mode?: string
+  container_args?: string
+  env_vars?: Record<string, string> | null
+  volumes?: Array<{ source: string; target: string }> | null
+  host_ids?: number[]
+  node_ids?: number[]
+  host_bindings?: Array<{ host_id: number; config: any }>
+  node_bindings?: Array<{ node_id: number; config: any }>
 }
 
 export interface AppWithEnvs {
@@ -99,7 +191,7 @@ export interface PipelineRun {
   app_id: number
   app_env_id: number
   image_tag: string
-  deploy_type?: 'docker' | 'git'
+  deploy_type?: 'docker' | 'git' | 'k8s'
   git_ref_type?: 'tag' | 'branch' | null
   build_number?: number | null
   build_id?: string | null
@@ -129,7 +221,7 @@ export interface PipelineArtifactVersion {
   run_id: number
   build_number?: number | null
   image_tag: string
-  deploy_type?: 'docker' | 'git'
+  deploy_type?: 'docker' | 'git' | 'k8s'
   git_ref_type?: 'tag' | 'branch' | null
   git_commit_sha?: string | null
   resolved_image_ref?: string | null
@@ -227,6 +319,20 @@ export const projectApi = {
     api.put(`/projects/${projectId}/apps/${appId}/envs/${envId}`, data),
   deleteEnv: (projectId: number, appId: number, envId: number) =>
     api.delete<{ message: string }>(`/projects/${projectId}/apps/${appId}/envs/${envId}`),
+  updateEnvHostBinding: (
+    projectId: number,
+    appId: number,
+    envId: number,
+    bindingId: number,
+    data: { config: Record<string, unknown> | null },
+  ) => api.put(`/projects/${projectId}/apps/${appId}/envs/${envId}/host-bindings/${bindingId}`, data),
+  updateEnvNodeBinding: (
+    projectId: number,
+    appId: number,
+    envId: number,
+    bindingId: number,
+    data: { config: Record<string, unknown> | null },
+  ) => api.put(`/projects/${projectId}/apps/${appId}/envs/${envId}/node-bindings/${bindingId}`, data),
 }
 
 export const cmdbApi = {
@@ -1017,6 +1123,7 @@ export interface PlatformBranding {
   name: string
   subtitle: string
   tagline: string
+  copyright_text?: string
   logo_abbr: string
   logo_url?: string | null
   timezone?: string
@@ -1047,4 +1154,24 @@ export const settingsApi = {
     api.post<{ message: string }>('/system/settings/test-ldap', { values: values || {} }),
   testWebhook: (values?: Record<string, string | boolean | number | null>) =>
     api.post<{ message: string }>('/system/settings/test-webhook', { values: values || {} }),
+}
+
+export interface NotificationItem {
+  id: number
+  user_id: number
+  type: string
+  title: string
+  content: string | null
+  resource_type: string
+  resource_id: number
+  is_read: boolean
+  created_at: string
+}
+
+export const notificationApi = {
+  list: (params?: { page?: number; page_size?: number; unread_only?: boolean }) =>
+    api.get<{ items: NotificationItem[]; total: number }>('/notifications', { params }),
+  unreadCount: () => api.get<{ count: number }>('/notifications/unread-count'),
+  markAsRead: (id: number) => api.put<{ message: string }>(`/notifications/${id}/read`),
+  markAllAsRead: () => api.put<{ message: string }>('/notifications/read-all'),
 }

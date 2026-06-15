@@ -7,6 +7,7 @@ const DEFAULTS: PlatformBranding = {
   name: 'OpsPlatform',
   subtitle: '运维平台',
   tagline: '企业级轻量容器云运维平台',
+  copyright_text: '',
   logo_abbr: 'OP',
   logo_url: null,
   timezone: 'Asia/Shanghai',
@@ -33,6 +34,7 @@ export const useBrandingStore = defineStore('branding', {
       this.name = payload.name || DEFAULTS.name
       this.subtitle = payload.subtitle || DEFAULTS.subtitle
       this.tagline = payload.tagline || DEFAULTS.tagline
+      this.copyright_text = payload.copyright_text || ''
       this.logo_abbr = sanitizeLogoAbbr(payload.logo_abbr || DEFAULTS.logo_abbr)
       this.logo_url = sanitizeLogoUrl(payload.logo_url)
       this.timezone = payload.timezone || DEFAULTS.timezone

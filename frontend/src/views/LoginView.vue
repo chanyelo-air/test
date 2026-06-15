@@ -2,6 +2,7 @@
 import { nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { User, Lock } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useBrandingStore } from '@/stores/branding'
 import { useEditionStore } from '@/stores/edition'
@@ -107,7 +108,9 @@ async function onSubmit() {
               v-model="form.username"
               placeholder="请输入用户名"
               autocomplete="username"
-            />
+            >
+              <template #prefix><el-icon><User /></el-icon></template>
+            </el-input>
           </el-form-item>
 
           <el-form-item label="密码">
@@ -118,7 +121,9 @@ async function onSubmit() {
               placeholder="请输入密码"
               autocomplete="current-password"
               @keyup.enter="onSubmit"
-            />
+            >
+              <template #prefix><el-icon><Lock /></el-icon></template>
+            </el-input>
           </el-form-item>
 
           <div class="login-meta">
@@ -129,6 +134,10 @@ async function onSubmit() {
             登录
           </el-button>
         </el-form>
+
+        <div class="login-footer">
+          <span>{{ branding.copyright_text || `© ${new Date().getFullYear()} ${branding.name || 'OpsPlatform'}` }}</span>
+        </div>
       </div>
     </main>
   </div>
@@ -158,7 +167,7 @@ async function onSubmit() {
   width: 56px;
   height: 56px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.15);
+  background: rgba(148, 163, 184, 0.15);
   backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
@@ -174,7 +183,7 @@ async function onSubmit() {
   width: 100%;
   height: 100%;
   object-fit: contain;
-  background: rgba(255, 255, 255, 0.9);
+  background: transparent;
 }
 
 .brand-content h1 {
@@ -223,12 +232,13 @@ async function onSubmit() {
   align-items: center;
   justify-content: center;
   padding: 48px;
-  background: #fff;
+  background: var(--el-bg-color);
 }
 
 .login-card {
   width: 100%;
   max-width: 360px;
+  animation: loginSlideUp 0.6s ease-out;
 }
 
 .mobile-brand {
@@ -256,32 +266,45 @@ async function onSubmit() {
   width: 100%;
   height: 100%;
   object-fit: contain;
-  background: #fff;
+  background: transparent;
 }
 
 .mobile-brand-name {
   font-size: 18px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--op-text);
 }
 
 .login-card h2 {
   margin: 0;
   font-size: 24px;
   font-weight: 700;
-  color: #0f172a;
+  color: var(--op-text);
 }
 
 .subtitle {
-  color: #64748b;
+  color: var(--op-text-secondary);
   margin: 8px 0 28px;
   font-size: 14px;
 }
 
 .login-card :deep(.el-form-item__label) {
   font-weight: 600;
-  color: #334155;
+  color: var(--op-text);
   padding-bottom: 6px;
+}
+
+.login-card :deep(.el-input__wrapper) {
+  background: var(--el-fill-color-light);
+  box-shadow: none !important;
+  border-radius: 8px;
+  transition: box-shadow 0.2s;
+}
+.login-card :deep(.el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--el-color-primary-light-5) !important;
+}
+.login-card :deep(.el-input.is-focus .el-input__wrapper) {
+  box-shadow: 0 0 0 1px var(--el-color-primary) !important;
 }
 
 .auth-radio {
@@ -303,7 +326,7 @@ async function onSubmit() {
 
 .login-meta :deep(.el-checkbox__label) {
   font-size: 13px;
-  color: #64748b;
+  color: var(--op-text-secondary);
 }
 
 .submit-btn {
@@ -311,6 +334,25 @@ async function onSubmit() {
   height: 44px;
   font-size: 15px;
   font-weight: 600;
+  border-radius: 8px;
+  margin-top: 4px;
+  transition: all 0.2s;
+}
+.submit-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.3);
+}
+
+.login-footer {
+  text-align: center;
+  margin-top: 32px;
+  font-size: 12px;
+  color: var(--op-text-muted);
+}
+
+@keyframes loginSlideUp {
+  from { opacity: 0; transform: translateY(24px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 
 @media (max-width: 900px) {

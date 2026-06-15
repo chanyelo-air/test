@@ -78,6 +78,13 @@ class Settings(BaseSettings):
     # 宿主机 Docker 套接字路径（compose volumes 左侧路径）
     docker_socket_host_path: str = "/var/run/docker.sock"
 
+    # Docker 远程 API（Swarm 多节点）
+    docker_host: str = ""
+    docker_tls_verify: bool = True
+    docker_ca_cert: str = ""
+    docker_client_cert: str = ""
+    docker_client_key: str = ""
+
     default_admin_username: str = "admin"
     default_admin_password: str = "admin123"
 

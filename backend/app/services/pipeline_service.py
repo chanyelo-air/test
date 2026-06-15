@@ -1,3 +1,4 @@
+import json
 import re
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -23,7 +24,9 @@ from app.core.shell_safety import (
     validate_user_pipeline_script,
 )
 
-from app.models import App, AppEnv, Host, ImageRegistry, PipelineRun, Project
+from app.core.crypto import decrypt_secret
+
+from app.models import App, AppEnv, Credential, Host, ImageRegistry, PipelineRun, Project
 from app.services.app_env_service import resolve_env_hosts
 from app.services.git_service import mask_repo_url, resolve_authenticated_repo_url
 from app.services.build_runner_service import (
@@ -42,11 +45,18 @@ from app.services.registry_service import RegistryServiceError, registry_service
 from app.services.pipeline_run_control import clear_run_cancelled, is_run_cancelled
 from app.services.pipeline_artifact_service import finalize_docker_run, finalize_git_run
 from app.services.ssh_tunnel import run_remote_command
+from app.services.k8s_service import (
+    deploy_env as k8s_deploy_env,
+    ensure_docker_registry_secret,
+    get_deployment_status,
+    rollback_env as k8s_rollback_env,
+)
 
 PipelineCallback = Callable[[str, dict], None]
 
 DOCKER_STEPS = ["pull", "backup", "start", "rollback"]
 GIT_STEPS = ["prepare", "fetch", "script"]
+K8S_STEPS = ["deploy"]
 
 
 def _deploy_type(env: AppEnv) -> str:
@@ -97,14 +107,66 @@ def _format_build_id(run: PipelineRun) -> str:
     return legacy or str(run.id)
 
 
-def _format_remote_hosts(hosts: list[Host]) -> str:
-    return ",".join(f"{h.name}:{h.hostname}:{h.port}" for h in hosts)
+def _format_remote_hosts(hosts: list[tuple[Host, dict | None]]) -> str:
+    return ",".join(f"{h.name}:{h.hostname}:{h.port}" for h, _ in hosts)
+
+
+def _apply_docker_config(base: list[str], cfg: dict | None) -> list[str]:
+    if not cfg:
+        return list(base)
+    options = list(base)
+
+    host_network = (cfg.get("network") or "").strip()
+    if host_network:
+        filtered: list[str] = []
+        i = 0
+        while i < len(options):
+            if options[i] == "--network" and i + 1 < len(options):
+                i += 2
+                continue
+            filtered.append(options[i])
+            i += 1
+        options = filtered
+        options.extend(parse_network_mode(host_network))
+
+    for key, value in (cfg.get("env") or {}).items():
+        options.extend(parse_docker_env_arg(str(key), str(value)))
+
+    for vol in cfg.get("volumes") or []:
+        if isinstance(vol, dict):
+            options.extend(
+                parse_docker_volume_arg(
+                    str(vol.get("source") or ""), str(vol.get("target") or "")
+                )
+            )
+        elif isinstance(vol, str) and ":" in vol:
+            source, target = vol.split(":", 1)
+            options.extend(parse_docker_volume_arg(source, target))
+
+    for port in cfg.get("ports") or []:
+        options.extend(parse_port_mapping(str(port)))
+
+    extra = (cfg.get("args") or "").strip()
+    if extra:
+        options.extend(split_docker_extra_args(extra))
+
+    return options
+
+
+def _build_host_run_options(host: Host, base_options: list[str], env: AppEnv, binding_config: dict | None = None) -> list[str]:
+    options = list(base_options)
+    if binding_config:
+        options = _apply_docker_config(options, binding_config)
+    docker_cfg = (host.meta or {}).get("docker") or {}
+    if docker_cfg:
+        options = _apply_docker_config(options, docker_cfg)
+    return options
 
 
 class PipelineService:
     def _resolve_run_context(
         self, db: Session, run: PipelineRun
-    ) -> tuple[App, AppEnv, list[Host], ImageRegistry | None, str] | None:
+    ) -> tuple[App, AppEnv, list[tuple[Host, dict | None]], ImageRegistry | None, str] | None:
         app = db.query(App).filter(App.id == run.app_id).first()
         env = db.query(AppEnv).filter(AppEnv.id == run.app_env_id).first()
         if not app or not env:
@@ -147,6 +209,9 @@ class PipelineService:
         if _deploy_type(env) == "git":
             return self._run_git_pipeline(db, run, app, env, on_event)
 
+        if _deploy_type(env) == "k8s":
+            return self._run_k8s_pipeline(db, run, app, env, on_event)
+
         ctx = self._resolve_run_context(db, run)
         if not ctx:
             if env.image_repo and not env.registry_id:
@@ -174,7 +239,7 @@ class PipelineService:
         run: PipelineRun,
         app: App,
         env: AppEnv,
-        hosts: list[Host],
+        hosts: list[tuple[Host, dict | None]],
         reg: ImageRegistry | None,
         image: str,
         run_argv: list[str],
@@ -182,7 +247,7 @@ class PipelineService:
     ) -> PipelineRun:
         try:
             self._set_step(db, run, "pull", on_event)
-            for host in hosts:
+            for host, binding_config in hosts:
                 if reg:
                     try:
                         results = registry_service.docker_login_remote_hosts(db, [host], reg)
@@ -199,15 +264,16 @@ class PipelineService:
                     raise RuntimeError(f"Pull failed on {host.name}: {err}")
 
             self._set_step(db, run, "backup", on_event)
-            for host in hosts:
+            for host, _binding_config in hosts:
                 backup_cmd = build_docker_backup_command(app.name)
                 _, out, err = run_remote_command(db, host, backup_cmd)
                 self._append_log(db, run, f"[{host.name}] backup:\n{out}{err}", on_event)
 
             self._set_step(db, run, "start", on_event)
-            for host in hosts:
+            for host, binding_config in hosts:
                 rm_cmd = build_docker_rm_command(app.name)
-                start_cmd = f"{rm_cmd}; {build_docker_run_command(app.name, image, run_argv)}"
+                host_run_argv = _build_host_run_options(host, run_argv, env, binding_config)
+                start_cmd = f"{rm_cmd}; {build_docker_run_command(app.name, image, host_run_argv)}"
                 code, out, err = run_remote_command(db, host, start_cmd)
                 self._append_log(db, run, f"[{host.name}] start:\n{out}{err}", on_event)
                 if code != 0:
@@ -224,6 +290,7 @@ class PipelineService:
                 "发布完成。旧容器已保留为 *_backup，可手动回滚；确认无误后下次发布会自动替换。",
                 on_event,
             )
+            self._notify_pipeline_finished(db, run)
             self._emit(on_event, "finished", self._snapshot(run))
             return run
         except Exception as exc:
@@ -232,6 +299,7 @@ class PipelineService:
             run.status = "failed"
             run.finished_at = datetime.now(timezone.utc)
             db.commit()
+            self._notify_pipeline_finished(db, run)
             self._emit(on_event, "finished", self._snapshot(run))
             return run
 
@@ -269,7 +337,7 @@ class PipelineService:
         run.publish_target = publish_target
         db.commit()
 
-        hosts: list[Host] = []
+        hosts: list[tuple[Host, dict | None]] = []
         if publish_target == "remote":
             hosts = resolve_env_hosts(db, env)
             if not hosts:
@@ -378,7 +446,7 @@ class PipelineService:
                 ):
                     self._append_log_line(db, run, "远程主机登录镜像仓库…", on_event)
                     try:
-                        login_results = registry_service.docker_login_remote_hosts(db, hosts, reg)
+                        login_results = registry_service.docker_login_remote_hosts(db, [h for h, _ in hosts], reg)
                     except RegistryServiceError as exc:
                         raise RuntimeError(str(exc)) from exc
                     for target, code, out, err in login_results:
@@ -446,6 +514,7 @@ class PipelineService:
             db.commit()
             clear_run_cancelled(run.id)
             self._append_log(db, run, f"Git 任务完成 · Build #{build_number}", on_event)
+            self._notify_pipeline_finished(db, run)
             self._emit(on_event, "finished", self._snapshot(run))
             return run
         except Exception as exc:
@@ -462,6 +531,83 @@ class PipelineService:
                 run.finished_at = datetime.now(timezone.utc)
                 db.commit()
             clear_run_cancelled(run.id)
+            self._notify_pipeline_finished(db, run)
+            self._emit(on_event, "finished", self._snapshot(run))
+            return run
+
+    def _run_k8s_pipeline(
+        self,
+        db: Session,
+        run: PipelineRun,
+        app: App,
+        env: AppEnv,
+        on_event: PipelineCallback | None,
+    ) -> PipelineRun:
+        try:
+            self._set_step(db, run, "deploy", on_event)
+
+            # resolve kubeconfig credential
+            kubeconfig_path = None
+            kubeconfig_context = getattr(env, "kubeconfig_context", None) or None
+            kubeconfig_id = getattr(env, "kubeconfig_id", None)
+            if kubeconfig_id:
+                cred = db.query(Credential).filter(Credential.id == kubeconfig_id).first()
+                if cred and cred.encrypted_private_key:
+                    kubeconfig_path = decrypt_secret(cred.encrypted_private_key)
+
+            # resolve image pull secret from registry credentials
+            registry_id = getattr(env, "registry_id", None)
+            if registry_id:
+                reg = db.query(ImageRegistry).filter(ImageRegistry.id == registry_id).first()
+                if reg and reg.username and reg.encrypted_payload:
+                    try:
+                        raw_payload = decrypt_secret(reg.encrypted_payload)
+                        try:
+                            auth_data = json.loads(raw_payload)
+                        except json.JSONDecodeError:
+                            auth_data = {"password": raw_payload}
+                        password = auth_data.get("password", raw_payload) or ""
+                        secret_name = getattr(env, "image_pull_secret_name", None) or f"regcred-{reg.id}"
+                        ns = env.k8s_namespace or "default"
+                        ensure_docker_registry_secret(
+                            kubeconfig_path, kubeconfig_context,
+                            namespace=ns,
+                            secret_name=secret_name,
+                            registry_url=reg.registry_url or "",
+                            username=reg.username or "",
+                            password=password,
+                        )
+                        env.image_pull_secret_name = secret_name
+                    except Exception as exc:
+                        self._append_log(db, run, f"WARN: 无法自动创建镜像拉取 Secret: {exc}", on_event)
+
+            self._append_log(db, run, f"K8s 部署开始: namespace={env.k8s_namespace or 'default'}, "
+                              f"策略={env.k8s_strategy or 'rolling'}, 副本={env.k8s_replicas or 1}", on_event)
+
+            # execute kubectl apply
+            k8s_deploy_env(env, kubeconfig_path, kubeconfig_context)
+
+            # check rollout status
+            status = get_deployment_status(env, kubeconfig_path, kubeconfig_context)
+            self._append_log(db, run, f"K8s 部署状态: {status.get('status')}\n{status.get('detail', '')}", on_event)
+
+            if status.get("status") == "error":
+                raise RuntimeError(f"K8s 部署失败: {status.get('detail')}")
+
+            run.status = "success"
+            run.current_step = "deploy"
+            run.finished_at = datetime.now(timezone.utc)
+            db.commit()
+            self._append_log(db, run, "K8s 部署完成", on_event)
+            self._notify_pipeline_finished(db, run)
+            self._emit(on_event, "finished", self._snapshot(run))
+            return run
+        except Exception as exc:
+            self._append_log(db, run, f"ERROR: {exc}", on_event)
+            run.status = "failed"
+            run.finished_at = datetime.now(timezone.utc)
+            db.commit()
+            self._notify_pipeline_finished(db, run)
             self._emit(on_event, "finished", self._snapshot(run))
             return run
 
@@ -471,8 +617,30 @@ class PipelineService:
         run: PipelineRun,
         on_event: PipelineCallback | None = None,
     ) -> PipelineRun:
-        if (getattr(run, "deploy_type", None) or "docker") == "git":
+        deploy_type = (getattr(run, "deploy_type", None) or "docker").strip().lower()
+        if deploy_type == "git":
             return self._fail(db, run, "Git 发布暂不支持自动回滚，请重新发布上一版本", on_event)
+        if deploy_type == "k8s":
+            app = db.query(App).filter(App.id == run.app_id).first()
+            env = db.query(AppEnv).filter(AppEnv.id == run.app_env_id).first()
+            if not app or not env:
+                return self._fail(db, run, "应用或环境不存在，无法回滚", on_event)
+            self._append_log(db, run, "K8s 回滚开始——执行 rollout undo", on_event)
+            kubeconfig_path = None
+            kubeconfig_context = getattr(env, "kubeconfig_context", None) or None
+            kubeconfig_id = getattr(env, "kubeconfig_id", None)
+            if kubeconfig_id:
+                cred = db.query(Credential).filter(Credential.id == kubeconfig_id).first()
+                if cred and cred.encrypted_private_key:
+                    kubeconfig_path = decrypt_secret(cred.encrypted_private_key)
+            k8s_rollback_env(env, kubeconfig_path, kubeconfig_context)
+            run.status = "rolled_back"
+            run.finished_at = datetime.now(timezone.utc)
+            db.commit()
+            self._append_log(db, run, "K8s 回滚完成", on_event)
+            self._notify_pipeline_finished(db, run)
+            self._emit(on_event, "finished", self._snapshot(run))
+            return run
         ctx = self._resolve_run_context(db, run)
         if not ctx:
             return self._fail(db, run, "应用或环境不存在，无法回滚", on_event)
@@ -483,6 +651,7 @@ class PipelineService:
         run.finished_at = datetime.now(timezone.utc)
         db.commit()
         self._append_log(db, run, "手动回滚完成", on_event)
+        self._notify_pipeline_finished(db, run)
         self._emit(on_event, "finished", self._snapshot(run))
         return run
 
@@ -491,7 +660,7 @@ class PipelineService:
         db: Session,
         run: PipelineRun,
         app_name: str,
-        hosts: list[Host],
+        hosts: list[tuple[Host, dict | None]],
         on_event: PipelineCallback | None,
     ) -> None:
         self._set_step(db, run, "rollback", on_event)
@@ -500,7 +669,7 @@ class PipelineService:
         except ShellSafetyError as exc:
             self._append_log(db, run, f"ERROR: {exc}", on_event)
             return
-        for host in hosts:
+        for host, _binding_config in hosts:
             run_remote_command(db, host, build_docker_rm_command(app_name))
             _, out, err = run_remote_command(
                 db,
@@ -514,8 +683,37 @@ class PipelineService:
         run.logs = (run.logs or "") + f"\n{msg}"
         run.finished_at = datetime.now(timezone.utc)
         db.commit()
+        self._notify_pipeline_finished(db, run)
         self._emit(on_event, "finished", self._snapshot(run))
         return run
+
+    def _notify_pipeline_finished(self, db: Session, run: PipelineRun) -> None:
+        """创建 Pipeline 完成/失败的通知。"""
+        from app.services.notification_service import create_notification
+        from app.models import NotificationType, App, AppEnv
+
+        app = db.query(App).filter(App.id == run.app_id).first()
+        env = db.query(AppEnv).filter(AppEnv.id == run.app_env_id).first()
+        scope = f"{app.name}/{env.env_name}" if app and env else f"#{run.id}"
+        tag = run.image_tag or ""
+
+        if run.status == "success":
+            ntype = NotificationType.PIPELINE_SUCCESS
+            title = f"发布成功: {scope}"
+        elif run.status == "failed":
+            ntype = NotificationType.PIPELINE_FAILED
+            title = f"发布失败: {scope}"
+        else:
+            return
+        create_notification(
+            db,
+            user_id=run.triggered_by,
+            type=ntype,
+            title=title,
+            content=f"tag={tag}" if tag else None,
+            resource_type="pipeline_run",
+            resource_id=run.id,
+        )
 
     def _set_step(self, db: Session, run: PipelineRun, step: str, on_event: PipelineCallback | None) -> None:
         run.status = "running"

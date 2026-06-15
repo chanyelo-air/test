@@ -14,10 +14,16 @@ from app.models import (
     GranteeType,
     GrantTargetType,
     Host,
+    NotificationType,
+    Permission,
     Project,
+    RolePermission,
     User,
+    UserRole,
 )
 from app.services.asset_grants import ACTIONS_BY_TARGET, list_grant_resources
+from app.services.access_request_notify import notify_access_request_webhook
+from app.services.notification_service import create_notification
 
 GRANT_DURATIONS: dict[str, tuple[str, timedelta | None]] = {
     "1h": ("1 小时", timedelta(hours=1)),
@@ -172,6 +178,26 @@ def _upsert_user_grants(
     return result
 
 
+def _get_approver_user_ids(db: Session) -> list[int]:
+    """获取所有拥有 ticket:approve 权限的用户 ID。"""
+    perm = db.query(Permission).filter(Permission.code == "ticket:approve").first()
+    if not perm:
+        return []
+    role_ids = [
+        r[0] for r in db.query(RolePermission.role_id)
+        .filter(RolePermission.permission_id == perm.id)
+        .all()
+    ]
+    if not role_ids:
+        return []
+    user_ids = [
+        r[0] for r in db.query(UserRole.user_id)
+        .filter(UserRole.role_id.in_(role_ids))
+        .all()
+    ]
+    return list(set(user_ids))
+
+
 def create_access_request(
     db: Session,
     *,
@@ -205,6 +231,22 @@ def create_access_request(
     db.add(req)
     db.commit()
     db.refresh(req)
+    # 通知所有审批人（包括申请人自己——当申请人也是审批人时仍需可见）
+    try:
+        for uid in _get_approver_user_ids(db):
+            create_notification(
+                db, user_id=uid, type=NotificationType.TICKET_PENDING_APPROVAL,
+                title="新工单待审批",
+                content=f"申请人 {applicant.display_name or applicant.username} 提交了权限申请：{req.reason[:60]}",
+                resource_type="access_request", resource_id=req.id,
+            )
+    except Exception:
+        pass
+    # Webhook 通知
+    try:
+        notify_access_request_webhook(db, req, "access_request.pending")
+    except Exception:
+        pass
     return req
 
 
@@ -236,6 +278,15 @@ def approve_access_request(
     req.resolved_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(req)
+    try:
+        create_notification(
+            db, user_id=req.applicant_id, type=NotificationType.TICKET_APPROVED,
+            title="工单已通过", content=f"您的访问权限申请（{req.reason[:60]}）已通过",
+            resource_type="access_request", resource_id=req.id,
+        )
+        notify_access_request_webhook(db, req, "access_request.approved", operator_name=approver.display_name or approver.username)
+    except Exception:
+        pass
     return req
 
 
@@ -254,6 +305,15 @@ def reject_access_request(
     req.resolved_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(req)
+    try:
+        create_notification(
+            db, user_id=req.applicant_id, type=NotificationType.TICKET_REJECTED,
+            title="工单已驳回", content=f"您的访问权限申请（{req.reason[:60]}）已被驳回",
+            resource_type="access_request", resource_id=req.id,
+        )
+        notify_access_request_webhook(db, req, "access_request.rejected", operator_name=approver.display_name or approver.username)
+    except Exception:
+        pass
     return req
 
 

@@ -124,6 +124,27 @@ def run_light_migrations() -> None:
             ("git_ref_filter", "TEXT"),
             ("image_tag_filter", "TEXT"),
             ("git_registry_id", "INTEGER"),
+            ("env_vars", "JSON"),
+            ("volumes", "JSON"),
+            ("kubeconfig_id", "INTEGER"),
+            ("kubeconfig_context", "VARCHAR(128)"),
+            ("k8s_namespace", "VARCHAR(128)"),
+            ("k8s_service_enabled", "BOOLEAN DEFAULT 0"),
+            ("k8s_service_type", "VARCHAR(32) DEFAULT 'ClusterIP'"),
+            ("k8s_service_port", "INTEGER"),
+            ("k8s_replicas", "INTEGER DEFAULT 1"),
+            ("k8s_strategy", "VARCHAR(16) DEFAULT 'rolling'"),
+            ("k8s_canary_weight", "INTEGER"),
+            ("k8s_health_check_path", "VARCHAR(256)"),
+            ("k8s_readiness_probe_delay", "INTEGER"),
+            ("k8s_configmap_enabled", "BOOLEAN DEFAULT 0"),
+            ("k8s_configmap_data", "JSON"),
+            ("k8s_pvc_enabled", "BOOLEAN DEFAULT 0"),
+            ("k8s_pvc_size", "VARCHAR(32)"),
+            ("k8s_pvc_storage_class", "VARCHAR(128)"),
+            ("k8s_volume_mount_path", "VARCHAR(256)"),
+            ("image_pull_secret_name", "VARCHAR(128)"),
+            ("helm_registry_id", "INTEGER"),
         ):
             if col_name not in columns:
                 with engine.begin() as conn:
@@ -177,6 +198,16 @@ def run_light_migrations() -> None:
                     """
                 )
             )
+    if inspector.has_table("app_env_hosts"):
+        columns = {col["name"] for col in inspector.get_columns("app_env_hosts")}
+        if "config" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE app_env_hosts ADD COLUMN config JSON"))
+    if inspector.has_table("app_env_nodes"):
+        columns = {col["name"] for col in inspector.get_columns("app_env_nodes")}
+        if "config" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE app_env_nodes ADD COLUMN config JSON"))
     if inspector.has_table("pipeline_runs"):
         columns = {col["name"] for col in inspector.get_columns("pipeline_runs")}
         for col_name, col_type in (
@@ -451,8 +482,7 @@ def run_light_migrations() -> None:
 
     _migrate_git_credentials_to_registries()
     if inspector.has_table("app_envs"):
-        with engine.begin() as conn:
-            conn.execute(text("UPDATE app_envs SET deploy_type = 'docker' WHERE deploy_type = 'helm'"))
+        pass
 
     if not inspector.has_table("access_requests"):
         with engine.begin() as conn:
@@ -478,6 +508,29 @@ def run_light_migrations() -> None:
                     """
                 )
             )
+
+    if not inspector.has_table("notifications"):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS notifications (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        type VARCHAR(32) NOT NULL,
+                        title VARCHAR(256) NOT NULL,
+                        content TEXT,
+                        resource_type VARCHAR(32) NOT NULL,
+                        resource_id INTEGER NOT NULL,
+                        is_read BOOLEAN DEFAULT 0,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_user_id ON notifications(user_id)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_is_read ON notifications(is_read)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_created_at ON notifications(created_at)"))
 
     _sync_permission_catalog_on_migrate()
 

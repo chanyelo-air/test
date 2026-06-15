@@ -314,8 +314,8 @@ onMounted(async () => {
 <style scoped>
 .filters { margin-bottom: 12px; }
 .pager { margin-top: 16px; display: flex; justify-content: flex-end; }
-.detail-text { font-size: 12px; color: #606266; word-break: break-all; margin-right: 8px; }
+.detail-text { font-size: 12px; color: var(--el-text-color-regular); word-break: break-all; margin-right: 8px; }
 .detail-block { margin-top: 16px; }
-.detail-block-title { margin-bottom: 8px; font-weight: 600; color: #303133; }
+.detail-block-title { margin-bottom: 8px; font-weight: 600; color: var(--el-text-color-primary); }
 .detail-value { word-break: break-all; white-space: pre-wrap; }
 </style>

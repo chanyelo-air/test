@@ -1,0 +1,18 @@
+# Jinja2 template for K8s PersistentVolumeClaim
+# Variables: name, namespace, size, storage_class
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ name }}-pvc
+  namespace: {{ namespace }}
+  labels:
+    app: {{ name }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {% if storage_class %}
+  storageClassName: {{ storage_class }}
+  {% endif %}
+  resources:
+    requests:
+      storage: {{ size }}

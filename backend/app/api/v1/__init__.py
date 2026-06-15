@@ -9,6 +9,7 @@ from app.api.v1 import (
     cmdb,
     dashboard,
     jobs,
+    notifications,
     pipeline,
     projects,
     rbac,
@@ -38,3 +39,4 @@ api_router.include_router(terminal.ws_router)
 api_router.include_router(security.router)
 api_router.include_router(system_settings.router)
 api_router.include_router(system_settings.public_router)
+api_router.include_router(notifications.router)

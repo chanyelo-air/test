@@ -306,7 +306,7 @@ def test_registry(
     _: object = Depends(require_permission("registry:manage")),
 ):
     reg = _get_registry(db, project_id, registry_id)
-    if reg.provider == RegistryProvider.GIT:
+    if reg.provider in {RegistryProvider.GIT}:
         return MessageOut(message="Git 凭证已保存")
     try:
         registry_service.test_connection(reg)
@@ -331,8 +331,8 @@ def search_repositories(
         reg = _get_registry(db, project_id, registry_id)
         if not reg.is_active:
             raise HTTPException(status_code=404, detail="镜像仓库未启用")
-        if reg.provider == RegistryProvider.GIT:
-            raise HTTPException(status_code=400, detail="Git 凭证不支持镜像搜索")
+        if reg.provider in {RegistryProvider.GIT}:
+            raise HTTPException(status_code=400, detail="该凭证类型不支持镜像搜索")
         try:
             results = registry_service.search_repositories(reg, q, limit=limit)
         except RegistryServiceError as exc:
@@ -343,7 +343,7 @@ def search_repositories(
             .filter(ImageRegistry.project_id == project_id, ImageRegistry.is_active.is_(True))
             .all()
         )
-        regs = [r for r in regs if r.provider != RegistryProvider.GIT]
+        regs = [r for r in regs if r.provider not in {RegistryProvider.GIT}]
         results = registry_service.search_all(regs, q, limit=limit)
         if not results:
             results = registry_service.legacy_harbor_search(q, limit=limit)
@@ -359,8 +359,8 @@ def list_repository_tags(
     _: object = Depends(require_permission("registry:view")),
 ):
     reg = _get_registry(db, project_id, registry_id)
-    if reg.provider == RegistryProvider.GIT:
-        raise HTTPException(status_code=400, detail="Git 凭证不支持查询镜像 Tag")
+    if reg.provider in {RegistryProvider.GIT}:
+        raise HTTPException(status_code=400, detail="该凭证类型不支持查询镜像 Tag")
     try:
         tags = registry_service.list_tags(reg, image_repo)
     except RegistryServiceError as exc:

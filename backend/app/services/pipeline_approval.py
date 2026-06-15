@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models import App, AppEnv, PipelineRun, Project, User
 from app.services.datetime_display import format_display_datetime
+from app.services.pipeline_build_number import resolve_run_build_number
 from app.services.system_settings_service import get_cached, get_platform_branding, global_webhook_configured
 from app.services.webhook_notify_service import WebhookNotifyError, post_webhook, resolve_webhook_type
 
@@ -82,7 +83,7 @@ def _build_webhook_payload(db: Session, run: PipelineRun, code: str) -> dict[str
     user = db.query(User).filter(User.id == run.triggered_by).first()
     image_repo = env.image_repo if env else ""
     expires = run.approval_code_expires_at
-    build_number = getattr(run, "build_number", None)
+    build_number = resolve_run_build_number(db, run, persist=False)
     return {
         "event": "pipeline.approval_required",
         "run_id": run.id,
@@ -101,7 +102,7 @@ def _build_webhook_payload(db: Session, run: PipelineRun, code: str) -> dict[str
         "expires_at": format_display_datetime(expires, db=db),
         "message": (
             f"【发布审批】{app.name if app else '-'} / {env.env_name if env else '-'} "
-            f"→ {image_repo}:{run.image_tag}，验证码 {code}，"
+            f"→ {image_repo}:{run.image_tag}，Build #{build_number}，验证码 {code}，"
             f"请在 {get_platform_branding(db)['name']} 发布流水线输入验证码完成审批"
         ),
     }

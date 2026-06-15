@@ -16,6 +16,7 @@ from app.schemas import (
     AppEnvCopyItemOut,
     AppEnvCopyOut,
     AppEnvCreate,
+    AppEnvHostUpdate,
     AppEnvOut,
     AppEnvUpdate,
     AppOut,
@@ -71,26 +72,44 @@ def _unique_app_name(db: Session, project_id: int, base_name: str) -> str:
         idx += 1
 
 
-def _set_env_bindings(db: Session, env_id: int, host_ids: list[int], node_ids: list[int]) -> None:
+def _set_env_bindings(
+    db: Session,
+    env_id: int,
+    host_ids: list[int],
+    node_ids: list[int],
+    host_bindings: list[dict] | None = None,
+    node_bindings: list[dict] | None = None,
+) -> None:
     db.query(AppEnvHost).filter(AppEnvHost.app_env_id == env_id).delete()
     db.query(AppEnvNode).filter(AppEnvNode.app_env_id == env_id).delete()
-    for hid in host_ids:
-        db.add(AppEnvHost(app_env_id=env_id, host_id=hid))
-    for nid in node_ids:
-        db.add(AppEnvNode(app_env_id=env_id, node_id=nid))
+    if host_bindings is not None:
+        for hb in host_bindings:
+            db.add(AppEnvHost(app_env_id=env_id, host_id=hb["host_id"], config=hb.get("config")))
+    else:
+        for hid in host_ids:
+            db.add(AppEnvHost(app_env_id=env_id, host_id=hid))
+    if node_bindings is not None:
+        for nb in node_bindings:
+            db.add(AppEnvNode(app_env_id=env_id, node_id=nb["node_id"], config=nb.get("config")))
+    else:
+        for nid in node_ids:
+            db.add(AppEnvNode(app_env_id=env_id, node_id=nid))
 
 
-def _normalize_git_env_bindings(deploy_type: str, publish_target: str | None, host_ids: list[int], node_ids: list[int]):
-    if deploy_type != "git":
-        return host_ids, node_ids
-    target = (publish_target or "remote").strip().lower()
-    if target == "local":
+def _normalize_env_bindings(deploy_type: str, publish_target: str | None, host_ids: list[int], node_ids: list[int]):
+    if deploy_type == "git":
+        target = (publish_target or "remote").strip().lower()
+        if target == "local":
+            return [], []
+    if deploy_type == "k8s":
         return [], []
     return host_ids, node_ids
 
 
 def _validate_env_bindings(deploy_type: str, publish_target: str | None, host_ids: list[int], node_ids: list[int]) -> None:
     if deploy_type == "git" and (publish_target or "remote").strip().lower() == "local":
+        return
+    if deploy_type == "k8s":
         return
     if not host_ids and not node_ids:
         raise HTTPException(status_code=400, detail="请绑定 CMDB 子目录或宿主机")
@@ -197,12 +216,37 @@ def _duplicate_app_env(db: Session, source: AppEnv, *, app_id: int, env_name: st
         container_args=source.container_args,
         env_vars=source.env_vars,
         volumes=source.volumes,
+        # k8s fields
+        kubeconfig_id=getattr(source, "kubeconfig_id", None),
+        kubeconfig_context=getattr(source, "kubeconfig_context", None),
+        k8s_namespace=getattr(source, "k8s_namespace", None),
+        k8s_service_enabled=getattr(source, "k8s_service_enabled", False),
+        k8s_service_type=getattr(source, "k8s_service_type", None),
+        k8s_service_port=getattr(source, "k8s_service_port", None),
+        k8s_replicas=getattr(source, "k8s_replicas", 1),
+        k8s_strategy=getattr(source, "k8s_strategy", "rolling"),
+        k8s_canary_weight=getattr(source, "k8s_canary_weight", None),
+        k8s_health_check_path=getattr(source, "k8s_health_check_path", None),
+        k8s_readiness_probe_delay=getattr(source, "k8s_readiness_probe_delay", None),
+        k8s_configmap_enabled=getattr(source, "k8s_configmap_enabled", False),
+        k8s_configmap_data=getattr(source, "k8s_configmap_data", None),
+        k8s_pvc_enabled=getattr(source, "k8s_pvc_enabled", False),
+        k8s_pvc_size=getattr(source, "k8s_pvc_size", None),
+        k8s_pvc_storage_class=getattr(source, "k8s_pvc_storage_class", None),
+        k8s_volume_mount_path=getattr(source, "k8s_volume_mount_path", None),
+        image_pull_secret_name=getattr(source, "image_pull_secret_name", None),
     )
     db.add(new_env)
     db.flush()
-    host_ids = [h.host_id for h in db.query(AppEnvHost).filter_by(app_env_id=source.id).all()]
-    node_ids = [n.node_id for n in db.query(AppEnvNode).filter_by(app_env_id=source.id).all()]
-    _set_env_bindings(db, new_env.id, host_ids, node_ids)
+    host_bindings = [
+        {"host_id": h.host_id, "config": h.config}
+        for h in db.query(AppEnvHost).filter_by(app_env_id=source.id).all()
+    ]
+    node_bindings = [
+        {"node_id": n.node_id, "config": n.config}
+        for n in db.query(AppEnvNode).filter_by(app_env_id=source.id).all()
+    ]
+    _set_env_bindings(db, new_env.id, [], [], host_bindings=host_bindings, node_bindings=node_bindings)
     return new_env
 
 
@@ -538,8 +582,10 @@ def copy_app(
 
 
 def _env_out(db: Session, env: AppEnv) -> AppEnvOut:
-    host_ids = [h.host_id for h in db.query(AppEnvHost).filter_by(app_env_id=env.id).all()]
-    node_ids = [n.node_id for n in db.query(AppEnvNode).filter_by(app_env_id=env.id).all()]
+    host_bindings_raw = db.query(AppEnvHost).filter_by(app_env_id=env.id).all()
+    node_bindings_raw = db.query(AppEnvNode).filter_by(app_env_id=env.id).all()
+    host_ids = [h.host_id for h in host_bindings_raw]
+    node_ids = [n.node_id for n in node_bindings_raw]
     host_names = [
         h.name
         for h in db.query(Host).filter(Host.id.in_(host_ids)).all()
@@ -548,6 +594,29 @@ def _env_out(db: Session, env: AppEnv) -> AppEnvOut:
         n.name
         for n in db.query(CmdbNode).filter(CmdbNode.id.in_(node_ids)).all()
     ] if node_ids else []
+    host_name_map = {h.id: h.name for h in db.query(Host).filter(Host.id.in_(host_ids)).all()}
+    node_map = {n.id: n for n in db.query(CmdbNode).filter(CmdbNode.id.in_(node_ids)).all()}
+    host_bindings = [
+        {
+            "id": hb.id,
+            "app_env_id": hb.app_env_id,
+            "host_id": hb.host_id,
+            "config": hb.config,
+            "host_name": host_name_map.get(hb.host_id),
+        }
+        for hb in host_bindings_raw
+    ]
+    node_bindings = [
+        {
+            "id": nb.id,
+            "app_env_id": nb.app_env_id,
+            "node_id": nb.node_id,
+            "config": nb.config,
+            "node_name": (node_map[nb.node_id].name if nb.node_id in node_map else None),
+            "node_path": (node_map[nb.node_id].path if nb.node_id in node_map else None),
+        }
+        for nb in node_bindings_raw
+    ]
     reg = db.query(ImageRegistry).filter(ImageRegistry.id == env.registry_id).first() if env.registry_id else None
     git_reg = (
         db.query(ImageRegistry).filter(ImageRegistry.id == env.git_registry_id).first()
@@ -584,10 +653,33 @@ def _env_out(db: Session, env: AppEnv) -> AppEnvOut:
         port_mappings=env.port_mappings,
         network_mode=env.network_mode,
         container_args=env.container_args,
+        env_vars=env.env_vars,
+        volumes=env.volumes,
+        # k8s
+        kubeconfig_id=getattr(env, "kubeconfig_id", None),
+        kubeconfig_context=getattr(env, "kubeconfig_context", None),
+        k8s_namespace=getattr(env, "k8s_namespace", None),
+        k8s_service_enabled=bool(getattr(env, "k8s_service_enabled", False)),
+        k8s_service_type=getattr(env, "k8s_service_type", None),
+        k8s_service_port=getattr(env, "k8s_service_port", None),
+        k8s_replicas=getattr(env, "k8s_replicas", 1) or 1,
+        k8s_strategy=getattr(env, "k8s_strategy", "rolling") or "rolling",
+        k8s_canary_weight=getattr(env, "k8s_canary_weight", None),
+        k8s_health_check_path=getattr(env, "k8s_health_check_path", None),
+        k8s_readiness_probe_delay=getattr(env, "k8s_readiness_probe_delay", None),
+        k8s_configmap_enabled=bool(getattr(env, "k8s_configmap_enabled", False)),
+        k8s_configmap_data=getattr(env, "k8s_configmap_data", None),
+        k8s_pvc_enabled=bool(getattr(env, "k8s_pvc_enabled", False)),
+        k8s_pvc_size=getattr(env, "k8s_pvc_size", None),
+        k8s_pvc_storage_class=getattr(env, "k8s_pvc_storage_class", None),
+        k8s_volume_mount_path=getattr(env, "k8s_volume_mount_path", None),
+        image_pull_secret_name=getattr(env, "image_pull_secret_name", None),
         host_ids=host_ids,
         node_ids=node_ids,
         host_names=host_names,
         node_names=node_names,
+        host_bindings=host_bindings,
+        node_bindings=node_bindings,
         resolved_host_count=count_env_hosts(db, env),
     )
 
@@ -647,12 +739,25 @@ def create_app_env(
         raise HTTPException(status_code=404, detail="应用不存在")
     env_name = validate_env_code(db, body.env_name)
     deploy_type = (body.deploy_type or "docker").strip().lower()
-    if deploy_type not in ("docker", "git"):
-        raise HTTPException(status_code=400, detail="发布方式仅支持 docker 或 git")
-    publish_target = (body.publish_target or "remote").strip().lower()
-    if publish_target not in ("local", "remote"):
-        raise HTTPException(status_code=400, detail="发布目标仅支持 local 或 remote")
-    host_ids, node_ids = _normalize_git_env_bindings(deploy_type, publish_target, body.host_ids, body.node_ids)
+    if deploy_type not in ("docker", "git", "k8s"):
+        raise HTTPException(status_code=400, detail="发布方式仅支持 docker、git 或 k8s")
+    if deploy_type == "k8s":
+        publish_target = "remote"  # force remote for k8s
+    else:
+        publish_target = (body.publish_target or "remote").strip().lower()
+        if publish_target not in ("local", "remote"):
+            raise HTTPException(status_code=400, detail="发布目标仅支持 local 或 remote")
+    host_bindings_input = body.host_bindings if body.host_bindings is not None else None
+    node_bindings_input = body.node_bindings if body.node_bindings is not None else None
+    if host_bindings_input is not None:
+        host_ids_from_bindings = [hb["host_id"] for hb in host_bindings_input]
+    else:
+        host_ids_from_bindings = body.host_ids
+    if node_bindings_input is not None:
+        node_ids_from_bindings = [nb["node_id"] for nb in node_bindings_input]
+    else:
+        node_ids_from_bindings = body.node_ids
+    host_ids, node_ids = _normalize_env_bindings(deploy_type, publish_target, host_ids_from_bindings, node_ids_from_bindings)
     _validate_env_bindings(deploy_type, publish_target, host_ids, node_ids)
     if deploy_type == "git":
         _validate_git_registry(db, body.git_registry_id)
@@ -694,10 +799,29 @@ def create_app_env(
         container_args=body.container_args,
         env_vars=body.env_vars,
         volumes=body.volumes,
+        # k8s
+        kubeconfig_id=body.kubeconfig_id if deploy_type == "k8s" else None,
+        kubeconfig_context=body.kubeconfig_context if deploy_type == "k8s" else None,
+        k8s_namespace=body.k8s_namespace if deploy_type == "k8s" else None,
+        k8s_service_enabled=body.k8s_service_enabled if deploy_type == "k8s" else False,
+        k8s_service_type=body.k8s_service_type if deploy_type == "k8s" else None,
+        k8s_service_port=body.k8s_service_port if deploy_type == "k8s" else None,
+        k8s_replicas=body.k8s_replicas if deploy_type == "k8s" else 1,
+        k8s_strategy=body.k8s_strategy if deploy_type == "k8s" else "rolling",
+        k8s_canary_weight=body.k8s_canary_weight if deploy_type == "k8s" else None,
+        k8s_health_check_path=body.k8s_health_check_path if deploy_type == "k8s" else None,
+        k8s_readiness_probe_delay=body.k8s_readiness_probe_delay if deploy_type == "k8s" else None,
+        k8s_configmap_enabled=body.k8s_configmap_enabled if deploy_type == "k8s" else False,
+        k8s_configmap_data=body.k8s_configmap_data if deploy_type == "k8s" else None,
+        k8s_pvc_enabled=body.k8s_pvc_enabled if deploy_type == "k8s" else False,
+        k8s_pvc_size=body.k8s_pvc_size if deploy_type == "k8s" else None,
+        k8s_pvc_storage_class=body.k8s_pvc_storage_class if deploy_type == "k8s" else None,
+        k8s_volume_mount_path=body.k8s_volume_mount_path if deploy_type == "k8s" else None,
+        image_pull_secret_name=body.image_pull_secret_name if deploy_type == "k8s" else None,
     )
     db.add(env)
     db.flush()
-    _set_env_bindings(db, env.id, host_ids, node_ids)
+    _set_env_bindings(db, env.id, host_ids, node_ids, host_bindings=host_bindings_input, node_bindings=node_bindings_input)
     _audit_project(
         db,
         user,
@@ -760,6 +884,25 @@ def update_app_env(
         "container_args",
         "env_vars",
         "volumes",
+        # k8s fields
+        "kubeconfig_id",
+        "kubeconfig_context",
+        "k8s_namespace",
+        "k8s_service_enabled",
+        "k8s_service_type",
+        "k8s_service_port",
+        "k8s_replicas",
+        "k8s_strategy",
+        "k8s_canary_weight",
+        "k8s_health_check_path",
+        "k8s_readiness_probe_delay",
+        "k8s_configmap_enabled",
+        "k8s_configmap_data",
+        "k8s_pvc_enabled",
+        "k8s_pvc_size",
+        "k8s_pvc_storage_class",
+        "k8s_volume_mount_path",
+        "image_pull_secret_name",
     ):
         val = getattr(body, field)
         if val is not None:
@@ -768,16 +911,34 @@ def update_app_env(
     publish_target = (env.publish_target or "remote").strip().lower()
     if body.git_registry_id is not None:
         _validate_git_registry(db, body.git_registry_id)
-    host_ids = body.host_ids if body.host_ids is not None else [
-        h.host_id for h in db.query(AppEnvHost).filter_by(app_env_id=env_id).all()
-    ]
-    node_ids = body.node_ids if body.node_ids is not None else [
-        n.node_id for n in db.query(AppEnvNode).filter_by(app_env_id=env_id).all()
-    ]
-    host_ids, node_ids = _normalize_git_env_bindings(deploy_type, publish_target, host_ids, node_ids)
+    if body.host_bindings is not None:
+        host_bindings_input = body.host_bindings
+        host_ids_from_input = [hb["host_id"] for hb in host_bindings_input]
+    elif body.host_ids is not None:
+        host_bindings_input = None
+        host_ids_from_input = body.host_ids
+    else:
+        existing_host_bindings = db.query(AppEnvHost).filter_by(app_env_id=env_id).all()
+        host_bindings_input = [
+            {"host_id": hb.host_id, "config": hb.config} for hb in existing_host_bindings
+        ]
+        host_ids_from_input = [hb.host_id for hb in existing_host_bindings]
+    if body.node_bindings is not None:
+        node_bindings_input = body.node_bindings
+        node_ids_from_input = [nb["node_id"] for nb in node_bindings_input]
+    elif body.node_ids is not None:
+        node_bindings_input = None
+        node_ids_from_input = body.node_ids
+    else:
+        existing_node_bindings = db.query(AppEnvNode).filter_by(app_env_id=env_id).all()
+        node_bindings_input = [
+            {"node_id": nb.node_id, "config": nb.config} for nb in existing_node_bindings
+        ]
+        node_ids_from_input = [nb.node_id for nb in existing_node_bindings]
+    host_ids, node_ids = _normalize_env_bindings(deploy_type, publish_target, host_ids_from_input, node_ids_from_input)
     _validate_env_bindings(deploy_type, publish_target, host_ids, node_ids)
-    if body.host_ids is not None or body.node_ids is not None or deploy_type == "git":
-        _set_env_bindings(db, env_id, host_ids, node_ids)
+    if body.host_bindings is not None or body.node_bindings is not None or body.host_ids is not None or body.node_ids is not None or deploy_type == "git":
+        _set_env_bindings(db, env_id, host_ids, node_ids, host_bindings=host_bindings_input, node_bindings=node_bindings_input)
     if deploy_type == "git":
         _clear_git_runtime_settings(env)
     if body.build_container_image is not None and deploy_type == "git":
@@ -809,6 +970,88 @@ def update_app_env(
                 "changes": changes,
             },
         )
+    db.commit()
+    db.refresh(env)
+    return _env_out(db, env)
+
+
+@router.put("/{project_id}/apps/{app_id}/envs/{env_id}/host-bindings/{binding_id}", response_model=AppEnvOut)
+def update_app_env_host_binding(
+    project_id: int,
+    app_id: int,
+    env_id: int,
+    binding_id: int,
+    body: AppEnvHostUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("app:manage")),
+):
+    _require_project_member(db, user, project_id)
+    app = db.query(App).filter(App.id == app_id, App.project_id == project_id).first()
+    if not app:
+        raise HTTPException(status_code=404, detail="应用不存在")
+    env = db.query(AppEnv).filter(AppEnv.id == env_id, AppEnv.app_id == app_id).first()
+    if not env:
+        raise HTTPException(status_code=404, detail="环境不存在")
+    binding = db.query(AppEnvHost).filter(AppEnvHost.id == binding_id, AppEnvHost.app_env_id == env_id).first()
+    if binding is None:
+        raise HTTPException(status_code=404, detail="Host 绑定不存在")
+    binding.config = body.config
+    _audit_project(
+        db,
+        user,
+        request,
+        "app_env:update_host_binding",
+        project_id=project_id,
+        resource_type="app_env",
+        resource_id=env_id,
+        detail={
+            "binding_id": binding_id,
+            "binding_type": "host",
+            "config": body.config,
+        },
+    )
+    db.commit()
+    db.refresh(env)
+    return _env_out(db, env)
+
+
+@router.put("/{project_id}/apps/{app_id}/envs/{env_id}/node-bindings/{binding_id}", response_model=AppEnvOut)
+def update_app_env_node_binding(
+    project_id: int,
+    app_id: int,
+    env_id: int,
+    binding_id: int,
+    body: AppEnvHostUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("app:manage")),
+):
+    _require_project_member(db, user, project_id)
+    app = db.query(App).filter(App.id == app_id, App.project_id == project_id).first()
+    if not app:
+        raise HTTPException(status_code=404, detail="应用不存在")
+    env = db.query(AppEnv).filter(AppEnv.id == env_id, AppEnv.app_id == app_id).first()
+    if not env:
+        raise HTTPException(status_code=404, detail="环境不存在")
+    binding = db.query(AppEnvNode).filter(AppEnvNode.id == binding_id, AppEnvNode.app_env_id == env_id).first()
+    if binding is None:
+        raise HTTPException(status_code=404, detail="Node 绑定不存在")
+    binding.config = body.config
+    _audit_project(
+        db,
+        user,
+        request,
+        "app_env:update_node_binding",
+        project_id=project_id,
+        resource_type="app_env",
+        resource_id=env_id,
+        detail={
+            "binding_id": binding_id,
+            "binding_type": "node",
+            "config": body.config,
+        },
+    )
     db.commit()
     db.refresh(env)
     return _env_out(db, env)

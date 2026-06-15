@@ -16,6 +16,7 @@ from sqlalchemy import JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+from app.models.credential import validate_kubeconfig
 
 
 class AuthSource(str, enum.Enum):
@@ -54,6 +55,7 @@ class CredentialType(str, enum.Enum):
     SSH_PASSWORD = "ssh_password"
     CLOUD_AKSK = "cloud_aksk"
     GIT_HTTP = "git_http"
+    KUBECONFIG = "kubeconfig"
 
 
 class CloudSyncMode(str, enum.Enum):
@@ -350,6 +352,12 @@ class App(Base):
     )
 
 
+class K8sStrategy(str, enum.Enum):
+    ROLLING = "rolling"
+    BLUE_GREEN = "blue_green"
+    CANARY = "canary"
+
+
 class AppEnv(Base):
     __tablename__ = "app_envs"
     __table_args__ = (UniqueConstraint("app_id", "env_name"),)
@@ -389,6 +397,29 @@ class AppEnv(Base):
     binary_artifact_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     deploy_script: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # k8s deployment fields
+    kubeconfig_id: Mapped[int | None] = mapped_column(
+        ForeignKey("credentials.id", ondelete="SET NULL"), nullable=True
+    )
+    kubeconfig_context: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    k8s_namespace: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    k8s_service_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    k8s_service_type: Mapped[str | None] = mapped_column(String(32), nullable=True, default="ClusterIP")
+    k8s_service_port: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    k8s_replicas: Mapped[int] = mapped_column(Integer, default=1)
+    k8s_strategy: Mapped[str] = mapped_column(String(16), default="rolling")
+    k8s_canary_weight: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    k8s_health_check_path: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    k8s_readiness_probe_delay: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    k8s_configmap_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    k8s_configmap_data: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    k8s_pvc_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    k8s_pvc_size: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    k8s_pvc_storage_class: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    k8s_volume_mount_path: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    image_pull_secret_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    # relationships
     app: Mapped[App] = relationship(back_populates="envs")
     hosts: Mapped[list["AppEnvHost"]] = relationship(
         back_populates="app_env",
@@ -407,6 +438,7 @@ class AppEnvHost(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     app_env_id: Mapped[int] = mapped_column(ForeignKey("app_envs.id", ondelete="CASCADE"))
     host_id: Mapped[int] = mapped_column(ForeignKey("hosts.id", ondelete="CASCADE"))
+    config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     app_env: Mapped[AppEnv] = relationship(back_populates="hosts")
     host: Mapped[Host] = relationship()
@@ -419,6 +451,7 @@ class AppEnvNode(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     app_env_id: Mapped[int] = mapped_column(ForeignKey("app_envs.id", ondelete="CASCADE"))
     node_id: Mapped[int] = mapped_column(ForeignKey("cmdb_nodes.id", ondelete="CASCADE"))
+    config: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
     app_env: Mapped[AppEnv] = relationship(back_populates="nodes")
     node: Mapped[CmdbNode] = relationship()
@@ -635,6 +668,34 @@ class TerminalSessionRecord(Base):
     host: Mapped[Host] = relationship()
 
 
+class NotificationType(str, enum.Enum):
+    PIPELINE_SUCCESS = "pipeline_success"
+    PIPELINE_FAILED = "pipeline_failed"
+    TICKET_APPROVED = "ticket_approved"
+    TICKET_REJECTED = "ticket_rejected"
+    TICKET_PENDING_APPROVAL = "ticket_pending_approval"
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    type: Mapped[NotificationType] = mapped_column(
+        Enum(NotificationType), default=NotificationType.PIPELINE_SUCCESS, index=True
+    )
+    title: Mapped[str] = mapped_column(String(256))
+    content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resource_type: Mapped[str] = mapped_column(String(32))
+    resource_id: Mapped[int] = mapped_column(Integer)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+    user: Mapped["User"] = relationship(foreign_keys=[user_id])
+
+
 class SystemSetting(Base):
     __tablename__ = "system_settings"
 
@@ -644,3 +705,30 @@ class SystemSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class ClusterNodeEvent(Base):
+    __tablename__ = "cluster_node_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    node_id: Mapped[str] = mapped_column(String(128), ForeignKey("cluster_nodes.node_id"))
+    event_type: Mapped[str] = mapped_column(String(64))
+    message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    event_metadata: Mapped[dict] = mapped_column("metadata", JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DeploymentRecord(Base):
+    __tablename__ = "deployment_records"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_name: Mapped[str] = mapped_column(String(128))
+    stack_name: Mapped[str] = mapped_column(String(128))
+    compose_file: Mapped[str | None] = mapped_column(Text, nullable=True)
+    image_tag: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="pending")
+    triggered_by: Mapped[int | None] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
+    log_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

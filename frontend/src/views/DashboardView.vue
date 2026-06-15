@@ -1,19 +1,36 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { FolderOpened, Monitor, Key, Grid } from '@element-plus/icons-vue'
+import { FolderOpened, Monitor, Key, Grid, Refresh, Promotion, Operation } from '@element-plus/icons-vue'
 import { dashboardApi, type DashboardStats } from '@/api'
-import { formatLocalDateTime } from '@/utils/datetime'
+
+function timeAgo(dateStr: string): string {
+  const now = Date.now()
+  const then = new Date(dateStr).getTime()
+  const diff = now - then
+  const seconds = Math.floor(diff / 1000)
+  if (seconds < 60) return '刚刚'
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes}分钟前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}小时前`
+  if (hours < 48) return '昨天'
+  const d = new Date(dateStr)
+  const month = (d.getMonth() + 1).toString().padStart(2, '0')
+  const day = d.getDate().toString().padStart(2, '0')
+  return `${month}-${day}`
+}
 
 const router = useRouter()
 const loading = ref(true)
+const refreshing = ref(false)
 const stats = ref<DashboardStats | null>(null)
 
 const statCards = [
-  { key: 'project_count', title: '项目', sub: '活跃项目', icon: FolderOpened, color: '#2563eb', bg: '#eff6ff', path: '/system/settings?tab=projects' },
-  { key: 'host_count', title: 'CMDB 主机', sub: '可访问主机', icon: Monitor, color: '#059669', bg: '#ecfdf5', path: '/cmdb/tree' },
-  { key: 'app_count', title: '应用', sub: '项目内应用', icon: Grid, color: '#7c3aed', bg: '#f5f3ff', path: '/projects/apps' },
-  { key: 'credential_count', title: '凭证', sub: 'SSH 凭证数', icon: Key, color: '#d97706', bg: '#fffbeb', path: '/cmdb/credentials' },
+  { key: 'project_count', title: '项目', sub: '活跃项目', icon: FolderOpened, color: '#2563eb', bg: 'var(--el-color-primary-light-9)', path: '/system/settings?tab=projects' },
+  { key: 'host_count', title: 'CMDB 主机', sub: '可访问主机', icon: Monitor, color: '#059669', bg: 'var(--el-color-success-light-9)', path: '/cmdb/tree' },
+  { key: 'app_count', title: '应用', sub: '项目内应用', icon: Grid, color: '#7c3aed', bg: 'var(--el-color-primary-light-9)', path: '/projects/apps' },
+  { key: 'credential_count', title: '凭证', sub: 'SSH 凭证数', icon: Key, color: '#d97706', bg: 'var(--el-color-warning-light-9)', path: '/cmdb/credentials' },
 ] as const
 
 async function load() {
@@ -26,6 +43,16 @@ async function load() {
   }
 }
 
+async function refresh() {
+  refreshing.value = true
+  try {
+    const { data } = await dashboardApi.stats()
+    stats.value = data
+  } finally {
+    refreshing.value = false
+  }
+}
+
 function statusTagType(status: string) {
   if (status === 'success') return 'success'
   if (status === 'failed') return 'danger'
@@ -34,15 +61,22 @@ function statusTagType(status: string) {
   return 'info'
 }
 
-function formatTime(value: string) {
-  return formatLocalDateTime(value)
-}
-
 onMounted(load)
 </script>
 
 <template>
-  <div v-loading="loading" class="dashboard">
+  <div class="dashboard">
+    <div class="dashboard-header">
+      <el-button circle :loading="refreshing" @click="refresh" :icon="Refresh" />
+    </div>
+    <template v-if="loading">
+      <el-row :gutter="16">
+        <el-col v-for="i in 4" :key="i" :xs="24" :sm="12" :lg="6">
+          <div class="stat-skeleton"></div>
+        </el-col>
+      </el-row>
+    </template>
+    <template v-else>
     <el-row :gutter="16">
       <el-col v-for="card in statCards" :key="card.key" :xs="24" :sm="12" :lg="6">
         <div class="op-stat-card" @click="router.push(card.path)">
@@ -60,7 +94,7 @@ onMounted(load)
       <el-col :xs="24" :lg="12">
         <el-card>
           <template #header>
-            <span class="section-title">主机连通性</span>
+            <span class="section-title"><el-icon><Monitor /></el-icon> 主机连通性</span>
           </template>
           <div class="metric-row">
             <div class="metric-item">
@@ -75,10 +109,8 @@ onMounted(load)
               <span class="metric-num">{{ stats?.host_unknown_count ?? 0 }}</span>
               <span class="metric-label">未探测</span>
             </div>
-            <div class="metric-item">
-              <span class="metric-num primary">
-                {{ stats?.host_online_rate != null ? `${Math.round(stats.host_online_rate * 100)}%` : '-' }}
-              </span>
+            <div class="metric-item progress-ring">
+              <el-progress type="circle" :percentage="stats?.host_online_rate != null ? Math.round(stats.host_online_rate * 100) : 0" :width="80" :stroke-width="6" />
               <span class="metric-label">在线率</span>
             </div>
           </div>
@@ -90,7 +122,7 @@ onMounted(load)
       <el-col :xs="24" :lg="12">
         <el-card>
           <template #header>
-            <span class="section-title">发布流水线（近 7 天）</span>
+            <span class="section-title"><el-icon><Promotion /></el-icon> 发布流水线（近 7 天）</span>
           </template>
           <div class="metric-row">
             <div class="metric-item">
@@ -111,7 +143,7 @@ onMounted(load)
       <el-col :xs="24" :lg="12">
         <el-card>
           <template #header>
-            <span class="section-title">批量作业（近 7 天）</span>
+            <span class="section-title"><el-icon><Operation /></el-icon> 批量作业（近 7 天）</span>
           </template>
           <div class="metric-row">
             <div class="metric-item">
@@ -136,7 +168,12 @@ onMounted(load)
               <el-button link type="primary" @click="router.push('/projects/pipeline')">查看全部</el-button>
             </div>
           </template>
-          <el-table :data="stats?.recent_pipeline_runs || []" stripe size="small" empty-text="暂无发布记录">
+          <el-table :data="stats?.recent_pipeline_runs || []" stripe size="small">
+            <template #empty>
+              <el-empty description="暂无数据" :image-size="60">
+                <template #image><el-icon :size="48"><FolderOpened /></el-icon></template>
+              </el-empty>
+            </template>
             <el-table-column label="应用/环境" min-width="140">
               <template #default="{ row }">{{ row.app_name }} / {{ row.env_name }}</template>
             </el-table-column>
@@ -147,7 +184,7 @@ onMounted(load)
               </template>
             </el-table-column>
             <el-table-column label="时间" width="160">
-              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+              <template #default="{ row }">{{ timeAgo(row.created_at) }}</template>
             </el-table-column>
           </el-table>
         </el-card>
@@ -160,7 +197,12 @@ onMounted(load)
               <el-button link type="primary" @click="router.push('/ops/jobs')">查看全部</el-button>
             </div>
           </template>
-          <el-table :data="stats?.recent_job_runs || []" stripe size="small" empty-text="暂无作业记录">
+          <el-table :data="stats?.recent_job_runs || []" stripe size="small">
+            <template #empty>
+              <el-empty description="暂无数据" :image-size="60">
+                <template #image><el-icon :size="48"><FolderOpened /></el-icon></template>
+              </el-empty>
+            </template>
             <el-table-column prop="name" label="名称" />
             <el-table-column prop="host_count" label="主机" width="70" />
             <el-table-column label="状态" width="90">
@@ -169,12 +211,13 @@ onMounted(load)
               </template>
             </el-table-column>
             <el-table-column label="时间" width="160">
-              <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+              <template #default="{ row }">{{ timeAgo(row.created_at) }}</template>
             </el-table-column>
           </el-table>
         </el-card>
       </el-col>
     </el-row>
+    </template>
   </div>
 </template>
 
@@ -217,11 +260,11 @@ onMounted(load)
 }
 
 .metric-num.success {
-  color: #059669;
+  color: var(--el-color-success);
 }
 
 .metric-num.danger {
-  color: #dc2626;
+  color: var(--el-color-danger);
 }
 
 .metric-label {
@@ -234,5 +277,27 @@ onMounted(load)
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+
+.dashboard-header {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+
+.stat-skeleton {
+  height: 120px;
+  border-radius: var(--op-radius, 8px);
+  background: var(--el-fill-color-light);
+  animation: pulse 1.5s infinite;
+}
+
+.progress-ring {
+  gap: 8px;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
 }
 </style>

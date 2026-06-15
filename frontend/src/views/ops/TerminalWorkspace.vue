@@ -252,7 +252,7 @@ onMounted(async () => {
   border: 1px solid #dcdfe6;
   border-left: none;
   border-radius: 0 6px 6px 0;
-  background: #fff;
+  background: var(--el-bg-color);
   color: #606266;
   cursor: pointer;
   display: flex;
@@ -272,7 +272,7 @@ onMounted(async () => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #fff;
+  background: var(--el-bg-color);
   margin: 8px 8px 8px 0;
   border-radius: 8px;
   overflow: hidden;
@@ -283,7 +283,7 @@ onMounted(async () => {
   flex-shrink: 0;
   padding: 10px 16px;
   border-bottom: 1px solid #ebeef5;
-  background: #fafafa;
+  background: var(--el-fill-color-lighter);
 }
 
 .session-title {

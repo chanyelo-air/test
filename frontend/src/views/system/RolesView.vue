@@ -348,7 +348,7 @@ onMounted(load)
   border: 1px solid var(--op-border);
   border-radius: var(--op-radius-sm);
   padding: 12px 16px;
-  background: #f8fafc;
+  background: var(--el-fill-color-light);
 }
 
 .nav-group + .nav-group {

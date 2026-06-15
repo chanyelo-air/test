@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import http.client as http_client
 import ipaddress
+import json as json_mod
+import ssl as ssl_mod
 import socket
 from dataclasses import dataclass
 from urllib.parse import urlparse
@@ -123,25 +126,57 @@ def assert_safe_webhook_url(url: str) -> str:
     return resolve_safe_webhook_target(url).original_url
 
 
-def pinned_webhook_url(target: SafeWebhookTarget) -> str:
-    if ":" in target.pinned_ip and not target.pinned_ip.startswith("["):
-        host_part = f"[{target.pinned_ip}]"
-    else:
-        host_part = target.pinned_ip
-    return f"https://{host_part}:{target.port}{target.path_with_query}"
-
-
 def post_pinned_webhook(
     target: SafeWebhookTarget,
     *,
     json: dict | None = None,
     timeout: float = 10,
 ) -> httpx.Response:
-    """向已校验 IP 发起 HTTPS 请求，SNI/Host 仍使用原域名，避免 DNS Rebinding。"""
-    with httpx.Client(timeout=timeout) as client:
-        return client.post(
-            pinned_webhook_url(target),
-            headers={"Host": target.hostname},
-            json=json,
-            extensions={"sni_hostname": target.hostname},
-        )
+    """
+    向已校验 IP 发起 HTTPS 请求，SNI/Host 仍使用原域名，避免 DNS Rebinding。
+
+    httpx 0.28 的 ``sni_hostname`` extension 仅影响 TLS SNI 字段，不影响证书验证时的
+    server_hostname，导致连接到 IP 地址时 SSL 握手失败。改用 Python 标准库的
+    ``http.client.HTTPSConnection`` 并手动设置 ``server_hostname`` 为原始域名，
+    使证书验证与 SNI 均使用正确的域名。
+    """
+    raw_sock = socket.create_connection(
+        (target.pinned_ip, target.port), timeout=timeout
+    )
+    ctx = ssl_mod.create_default_context()
+    ctx.check_hostname = True
+    ctx.verify_mode = ssl_mod.CERT_REQUIRED
+    ssl_sock = ctx.wrap_socket(raw_sock, server_hostname=target.hostname)
+
+    conn = http_client.HTTPSConnection(target.hostname, target.port, timeout=timeout)
+    conn.sock = ssl_sock
+
+    body = json_mod.dumps(json).encode() if json else b""
+    conn.request(
+        "POST",
+        target.path_with_query,
+        body=body,
+        headers={
+            "Host": target.hostname,
+            "Content-Type": "application/json",
+        },
+    )
+
+    resp = conn.getresponse()
+    content = resp.read()
+
+    response_headers = dict(resp.getheaders())
+    request = httpx.Request(
+        method="POST",
+        url=target.original_url,
+        headers={
+            "Host": target.hostname,
+            "Content-Type": "application/json",
+        },
+    )
+    return httpx.Response(
+        status_code=resp.status,
+        headers=response_headers,
+        content=content,
+        request=request,
+    )

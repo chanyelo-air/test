@@ -434,6 +434,25 @@ class AppEnvCreate(BaseModel):
     approval_required: bool = False
     binary_artifact_path: str | None = None
     deploy_script: str | None = None
+    # k8s
+    kubeconfig_id: int | None = None
+    kubeconfig_context: str | None = None
+    k8s_namespace: str | None = None
+    k8s_service_enabled: bool = False
+    k8s_service_type: str | None = "ClusterIP"
+    k8s_service_port: int | None = None
+    k8s_replicas: int = 1
+    k8s_strategy: str = "rolling"
+    k8s_canary_weight: int | None = None
+    k8s_health_check_path: str | None = None
+    k8s_readiness_probe_delay: int | None = None
+    k8s_configmap_enabled: bool = False
+    k8s_configmap_data: dict[str, Any] | None = None
+    k8s_pvc_enabled: bool = False
+    k8s_pvc_size: str | None = None
+    k8s_pvc_storage_class: str | None = None
+    k8s_volume_mount_path: str | None = None
+    image_pull_secret_name: str | None = None
     container_port: int | None = None
     health_check_url: str | None = None
     port_mappings: str | None = None
@@ -443,6 +462,33 @@ class AppEnvCreate(BaseModel):
     volumes: list[dict[str, Any]] | None = None
     host_ids: list[int] = []
     node_ids: list[int] = []
+    host_bindings: list[dict[str, Any]] | None = None
+    node_bindings: list[dict[str, Any]] | None = None
+
+
+class AppEnvHostOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    app_env_id: int
+    host_id: int
+    config: dict[str, Any] | None = None
+    host_name: str | None = None
+
+
+class AppEnvNodeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    app_env_id: int
+    node_id: int
+    config: dict[str, Any] | None = None
+    node_name: str | None = None
+    node_path: str | None = None
+
+
+class AppEnvHostUpdate(BaseModel):
+    config: dict[str, Any] | None = None
 
 
 class AppEnvOut(BaseModel):
@@ -472,15 +518,38 @@ class AppEnvOut(BaseModel):
     approval_required: bool = False
     binary_artifact_path: str | None = None
     deploy_script: str | None = None
+    # k8s
+    kubeconfig_id: int | None = None
+    kubeconfig_context: str | None = None
+    k8s_namespace: str | None = None
+    k8s_service_enabled: bool = False
+    k8s_service_type: str | None = "ClusterIP"
+    k8s_service_port: int | None = None
+    k8s_replicas: int = 1
+    k8s_strategy: str = "rolling"
+    k8s_canary_weight: int | None = None
+    k8s_health_check_path: str | None = None
+    k8s_readiness_probe_delay: int | None = None
+    k8s_configmap_enabled: bool = False
+    k8s_configmap_data: dict[str, Any] | None = None
+    k8s_pvc_enabled: bool = False
+    k8s_pvc_size: str | None = None
+    k8s_pvc_storage_class: str | None = None
+    k8s_volume_mount_path: str | None = None
+    image_pull_secret_name: str | None = None
     container_port: int | None
     health_check_url: str | None
     port_mappings: str | None = None
     network_mode: str | None = None
     container_args: str | None = None
+    env_vars: dict[str, Any] | None = None
+    volumes: list[dict[str, Any]] | None = None
     host_ids: list[int] = []
     node_ids: list[int] = []
     host_names: list[str] = []
     node_names: list[str] = []
+    host_bindings: list[AppEnvHostOut] = []
+    node_bindings: list[AppEnvNodeOut] = []
     resolved_host_count: int = 0
 
 
@@ -505,6 +574,25 @@ class AppEnvUpdate(BaseModel):
     approval_required: bool | None = None
     binary_artifact_path: str | None = None
     deploy_script: str | None = None
+    # k8s
+    kubeconfig_id: int | None = None
+    kubeconfig_context: str | None = None
+    k8s_namespace: str | None = None
+    k8s_service_enabled: bool | None = None
+    k8s_service_type: str | None = None
+    k8s_service_port: int | None = None
+    k8s_replicas: int | None = None
+    k8s_strategy: str | None = None
+    k8s_canary_weight: int | None = None
+    k8s_health_check_path: str | None = None
+    k8s_readiness_probe_delay: int | None = None
+    k8s_configmap_enabled: bool | None = None
+    k8s_configmap_data: dict[str, Any] | None = None
+    k8s_pvc_enabled: bool | None = None
+    k8s_pvc_size: str | None = None
+    k8s_pvc_storage_class: str | None = None
+    k8s_volume_mount_path: str | None = None
+    image_pull_secret_name: str | None = None
     container_port: int | None = None
     health_check_url: str | None = None
     port_mappings: str | None = None
@@ -514,6 +602,8 @@ class AppEnvUpdate(BaseModel):
     volumes: list[dict[str, Any]] | None = None
     host_ids: list[int] | None = None
     node_ids: list[int] | None = None
+    host_bindings: list[dict[str, Any]] | None = None
+    node_bindings: list[dict[str, Any]] | None = None
 
 
 class AppEnvCopyBody(BaseModel):

@@ -357,7 +357,7 @@ onMounted(load)
 }
 
 .stat-value.success {
-  color: #059669;
+  color: var(--el-color-success);
 }
 
 .stat-value.muted {

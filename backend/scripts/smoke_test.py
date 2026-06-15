@@ -311,7 +311,9 @@ def main() -> int:
         fail("CSP consistency", "frontend/csp.ts != backend CONTENT_SECURITY_POLICY")
 
     index_html = (repo_root / "frontend" / "index.html").read_text(encoding="utf-8")
-    if 'http-equiv="Content-Security-Policy"' in index_html and backend_csp in index_html.replace("\n", " "):
+    # frame-ancestors is ignored in <meta> per CSP spec, so exclude it from comparison
+    meta_csp = backend_csp.replace("frame-ancestors 'none'; ", "")
+    if 'http-equiv="Content-Security-Policy"' in index_html and meta_csp in index_html.replace("\n", " "):
         ok("index.html includes Content-Security-Policy meta")
     else:
         fail("index.html CSP meta", "missing or mismatched")
@@ -366,6 +368,18 @@ def main() -> int:
         ok("logo url allows branding API path")
     else:
         fail("logo url branding path", "unexpected")
+
+    from app.core.database import SessionLocal
+    from app.services.pipeline_build_number import next_build_number
+
+    _sess = SessionLocal()
+    try:
+        if next_build_number(_sess, 999001) == 1:
+            ok("next_build_number starts at 1 for new app_env")
+        else:
+            fail("next_build_number new env", "expected 1")
+    finally:
+        _sess.close()
 
     # logout
     r = client.post("/api/v1/auth/logout", headers=csrf_headers())

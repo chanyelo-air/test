@@ -1,0 +1,21 @@
+# Jinja2 template for K8s Service
+# Variables: name, namespace, service_type, service_port, container_port, labels, strategy
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ name }}
+  namespace: {{ namespace }}
+  labels:
+    app: {{ name }}
+spec:
+  type: {{ service_type | default('ClusterIP') }}
+  ports:
+    - port: {{ service_port | default(container_port) }}
+      targetPort: {{ container_port }}
+      protocol: TCP
+      name: http
+  selector:
+    app: {{ name }}
+    {% if strategy == 'blue_green' %}
+    version: {{ version }}
+    {% endif %}

@@ -1,4 +1,5 @@
-:root {
+:root,
+[data-theme='light'] {
   --op-primary: #2563eb;
   --op-primary-light: #3b82f6;
   --op-primary-dark: #1d4ed8;
@@ -15,7 +16,60 @@
   --op-shadow-md: 0 4px 12px rgba(15, 23, 42, 0.08);
   --op-radius: 10px;
   --op-radius-sm: 6px;
+}
 
+[data-theme='dark'] {
+  --op-primary: #3b82f6;
+  --op-primary-light: #60a5fa;
+  --op-primary-dark: #2563eb;
+  --op-sidebar-bg: #0b1120;
+  --op-sidebar-hover: rgba(255, 255, 255, 0.08);
+  --op-sidebar-active: rgba(59, 130, 246, 0.2);
+  --op-bg: #0f172a;
+  --op-surface: #1e293b;
+  --op-border: #334155;
+  --op-text: #f1f5f9;
+  --op-text-secondary: #94a3b8;
+  --op-text-muted: #64748b;
+  --op-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  --op-shadow-md: 0 4px 12px rgba(0, 0, 0, 0.3);
+  --op-radius: 10px;
+  --op-radius-sm: 6px;
+
+  /* === Element Plus 暗色覆盖 === */
+  --el-bg-color: var(--op-bg);
+  --el-bg-color-overlay: var(--op-surface);
+  --el-fill-color-blank: var(--op-surface);
+  --el-fill-color-light: #334155;
+  --el-fill-color-lighter: #1e293b;
+  --el-color-white: var(--op-surface);
+  --el-color-black: #f1f5f9;
+  --el-text-color-primary: var(--op-text);
+  --el-text-color-regular: var(--op-text);
+  --el-text-color-secondary: var(--op-text-secondary);
+  --el-border-color: var(--op-border);
+  --el-border-color-light: #475569;
+  --el-border-color-lighter: #334155;
+  --el-mask-color: rgba(0, 0, 0, 0.6);
+
+  /* === 彩色卡片暗色覆盖（light-5 在暗色模式仍太浅） === */
+  .mini-stat--success { background: rgba(16, 185, 129, 0.15) !important; border-color: rgba(16, 185, 129, 0.3) !important; }
+  .mini-stat--danger { background: rgba(239, 68, 68, 0.15) !important; border-color: rgba(239, 68, 68, 0.3) !important; }
+  .mini-stat--warn { background: rgba(245, 158, 11, 0.15) !important; border-color: rgba(245, 158, 11, 0.3) !important; }
+  .mini-stat--primary { background: rgba(59, 130, 246, 0.15) !important; border-color: rgba(59, 130, 246, 0.3) !important; }
+  .mini-stat--info { background: rgba(148, 163, 184, 0.15) !important; border-color: rgba(148, 163, 184, 0.3) !important; }
+
+  .metric-num.success { color: #34d399 !important; }
+  .metric-num.danger { color: #f87171 !important; }
+
+  /* === Dashboard 统计图标暗色覆盖 === */
+  .el-col:nth-child(1) .stat-icon { background: rgba(59, 130, 246, 0.15) !important; }
+  .el-col:nth-child(2) .stat-icon { background: rgba(16, 185, 129, 0.15) !important; }
+  .el-col:nth-child(3) .stat-icon { background: rgba(139, 92, 246, 0.15) !important; }
+  .el-col:nth-child(4) .stat-icon { background: rgba(245, 158, 11, 0.15) !important; }
+}
+
+:root {
   --el-color-primary: var(--op-primary);
   --el-color-primary-light-3: #60a5fa;
   --el-color-primary-light-5: #93c5fd;
@@ -92,7 +146,7 @@ body {
 /* Tables */
 .el-table {
   --el-table-border-color: var(--op-border);
-  --el-table-header-bg-color: #f8fafc;
+  --el-table-header-bg-color: var(--op-bg);
   --el-table-header-text-color: var(--op-text-secondary);
   border-radius: var(--op-radius-sm);
   overflow: hidden;
@@ -234,11 +288,50 @@ body {
   height: 6px;
 }
 
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 ::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: var(--op-text-muted);
   border-radius: 3px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: var(--op-text-secondary);
+}
+
+/* Table scrollbar fix */
+.el-scrollbar__bar.is-horizontal > .el-scrollbar__thumb,
+.el-scrollbar__bar.is-vertical > .el-scrollbar__thumb {
+  background: var(--op-text-muted);
+}
+
+/* Transition helpers */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 0.2s ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+.slide-fade-enter-active {
+  transition: all 0.25s ease-out;
+}
+
+.slide-fade-leave-active {
+  transition: all 0.2s ease-in;
+}
+
+.slide-fade-enter-from {
+  transform: translateY(-6px);
+  opacity: 0;
+}
+
+.slide-fade-leave-to {
+  transform: translateY(4px);
+  opacity: 0;
 }

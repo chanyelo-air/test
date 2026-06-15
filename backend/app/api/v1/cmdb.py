@@ -517,6 +517,10 @@ def _validate_credential_secret(cred_type: CredentialType, secret: str, passphra
             return validate_cloud_aksk_secret(secret, provider)
         except CmdbServiceError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if cred_type == CredentialType.KUBECONFIG:
+        if not secret.strip():
+            raise HTTPException(status_code=400, detail="Kubeconfig 内容不能为空")
+        return secret
     return secret
 
 
@@ -524,7 +528,7 @@ def _credential_usage(db: Session, cred_id: int) -> int:
     return db.query(Host).filter(Host.credential_id == cred_id).count()
 
 
-_COPYABLE_CREDENTIAL_TYPES = frozenset({CredentialType.CLOUD_AKSK})
+_COPYABLE_CREDENTIAL_TYPES = frozenset({CredentialType.CLOUD_AKSK, CredentialType.KUBECONFIG})
 
 
 def _unique_credential_name(db: Session, project_id: int, base_name: str) -> str:

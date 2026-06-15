@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.core.database import SessionLocal
 from app.models import App, AppEnv, PipelineRun, Project, User
 from app.services.datetime_display import format_display_datetime
+from app.services.pipeline_build_number import resolve_run_build_number
 from app.services.pipeline_approval import resolve_approval_webhook_config
 from app.services.redis_lock import claim_once
 from app.services.system_settings_service import get_cached, get_platform_branding
@@ -105,7 +106,7 @@ def build_result_payload(db: Session, run: PipelineRun) -> dict[str, Any]:
     summary = _extract_summary(run)
     duration = _duration_seconds(run)
     platform = get_platform_branding(db)["name"]
-    build_no = getattr(run, "build_number", None) or getattr(run, "build_id", None) or run.id
+    build_no = resolve_run_build_number(db, run, persist=False)
     ref_label = "分支" if (run.git_ref_type or "").strip().lower() == "branch" else "Tag"
     version_text = f"{ref_label} `{run.image_tag}`" if deploy_type == "git" else f"`{run.image_tag}`"
     if image_repo and deploy_type != "git":

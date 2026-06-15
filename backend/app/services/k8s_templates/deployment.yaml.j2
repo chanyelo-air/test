@@ -1,0 +1,142 @@
+# Jinja2 template for K8s Deployment
+# Variables: name, namespace, image, replicas, strategy, container_port, health_check_path,
+#            readiness_probe_delay, env_vars, volumes, image_pull_secret_name, configmap_enabled,
+#            mount_path, canary_weight, version, track, service_port
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ name }}
+  namespace: {{ namespace }}
+  labels:
+    app: {{ name }}
+    {% if strategy == 'blue_green' %}
+    version: {{ version }}
+    {% endif %}
+spec:
+  replicas: {{ replicas }}
+  {% if strategy == 'rolling' %}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  {% elif strategy == 'blue_green' %}
+  strategy:
+    type: Recreate
+  {% elif strategy == 'canary' %}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  {% endif %}
+  selector:
+    matchLabels:
+      app: {{ name }}
+  template:
+    metadata:
+      labels:
+        app: {{ name }}
+        {% if strategy == 'blue_green' %}
+        version: {{ version }}
+        {% endif %}
+        {% if strategy == 'canary' %}
+        track: {{ track }}
+        {% endif %}
+    spec:
+      {% if image_pull_secret_name %}
+      imagePullSecrets:
+        - name: {{ image_pull_secret_name }}
+      {% endif %}
+      containers:
+        - name: {{ name }}
+          image: {{ image }}
+          imagePullPolicy: Always
+          ports:
+            {% if container_port %}
+            - containerPort: {{ container_port }}
+              protocol: TCP
+            {% endif %}
+          {% if health_check_path %}
+          livenessProbe:
+            httpGet:
+              path: {{ health_check_path }}
+              port: {{ container_port }}
+            initialDelaySeconds: {{ readiness_probe_delay | default(10) }}
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: {{ health_check_path }}
+              port: {{ container_port }}
+            initialDelaySeconds: {{ readiness_probe_delay | default(5) }}
+            periodSeconds: 10
+          {% endif %}
+          {% if env_vars %}
+          env:
+          {% for key, value in env_vars.items() %}
+            - name: {{ key }}
+              value: "{{ value }}"
+          {% endfor %}
+          {% endif %}
+          {% if configmap_enabled %}
+          envFrom:
+            - configMapRef:
+                name: {{ name }}-config
+          {% endif %}
+          {% if volumes %}
+          volumeMounts:
+          {% for vol in volumes %}
+            - name: {{ vol.name }}
+              mountPath: {{ vol.mount_path }}
+              {% if vol.sub_path %}
+              subPath: {{ vol.sub_path }}
+              {% endif %}
+          {% endfor %}
+          {% endif %}
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+      {% if volumes %}
+      volumes:
+      {% for vol in volumes %}
+        - name: {{ vol.name }}
+          {% if vol.type == 'pvc' %}
+          persistentVolumeClaim:
+            claimName: {{ vol.claim_name }}
+          {% elif vol.type == 'configmap' %}
+          configMap:
+            name: {{ vol.configmap_name }}
+          {% elif vol.type == 'hostpath' %}
+          hostPath:
+            path: {{ vol.host_path }}
+          {% endif %}
+      {% endfor %}
+      {% endif %}
+{% if strategy == 'canary' %}
+---
+# Canary ingress annotation (requires nginx-ingress)
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ name }}-canary
+  namespace: {{ namespace }}
+  annotations:
+    nginx.ingress.kubernetes.io/canary: "true"
+    nginx.ingress.kubernetes.io/canary-weight: "{{ canary_weight | default(10, true) }}"
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ name }}
+                port:
+                  number: {{ service_port | default(container_port) }}
+{% endif %}

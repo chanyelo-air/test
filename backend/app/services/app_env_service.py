@@ -14,16 +14,23 @@ def hosts_under_node(db: Session, node_id: int) -> list[Host]:
     return db.query(Host).filter(Host.node_id.in_(node_ids)).all()
 
 
-def resolve_env_hosts(db: Session, env: AppEnv) -> list[Host]:
-    host_map: dict[int, Host] = {}
+def resolve_env_hosts(db: Session, env: AppEnv) -> list[tuple[Host, dict | None]]:
+    result: list[tuple[Host, dict | None]] = []
+    seen: set[int] = set()
+
     for binding in db.query(AppEnvHost).filter_by(app_env_id=env.id).all():
         host = db.query(Host).filter(Host.id == binding.host_id).first()
-        if host:
-            host_map[host.id] = host
+        if host and host.id not in seen:
+            result.append((host, binding.config))
+            seen.add(host.id)
+
     for binding in db.query(AppEnvNode).filter_by(app_env_id=env.id).all():
         for host in hosts_under_node(db, binding.node_id):
-            host_map[host.id] = host
-    return list(host_map.values())
+            if host.id not in seen:
+                result.append((host, binding.config))
+                seen.add(host.id)
+
+    return result
 
 
 def count_env_hosts(db: Session, env: AppEnv) -> int:

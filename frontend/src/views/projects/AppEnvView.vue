@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Folder, Monitor, Delete, Plus } from '@element-plus/icons-vue'
 import { cmdbApi, projectApi, registryApi, type ImageRegistry } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useEnvDefinitionsStore } from '@/stores/envDefinitions'
@@ -18,11 +19,70 @@ const PROVIDER_LABELS: Record<string, string> = {
   tencent: '腾讯云',
 }
 
+interface DockerBindingConfig {
+  env: Array<{ key: string; value: string }>
+  volumes: Array<{ source: string; target: string }>
+  args: string
+}
+
+function defaultDockerConfig(): DockerBindingConfig {
+  return { env: [], volumes: [], args: '' }
+}
+
+function dockerConfigFromApi(raw: Record<string, unknown> | null): DockerBindingConfig {
+  if (!raw || typeof raw !== 'object') return defaultDockerConfig()
+  const envArr: Array<{ key: string; value: string }> = []
+  const rawEnv = raw.env
+  if (rawEnv && typeof rawEnv === 'object' && !Array.isArray(rawEnv)) {
+    for (const [key, value] of Object.entries(rawEnv as Record<string, unknown>)) {
+      envArr.push({ key, value: String(value ?? '') })
+    }
+  }
+  const volumesArr: Array<{ source: string; target: string }> = []
+  const rawVolumes = raw.volumes
+  if (Array.isArray(rawVolumes)) {
+    for (const v of rawVolumes) {
+      if (v && typeof v === 'object') {
+        volumesArr.push({
+          source: String((v as Record<string, unknown>).source ?? ''),
+          target: String((v as Record<string, unknown>).target ?? ''),
+        })
+      }
+    }
+  }
+  return {
+    env: envArr,
+    volumes: volumesArr,
+    args: String(raw.args ?? ''),
+  }
+}
+
+function dockerConfigToApi(config: DockerBindingConfig): Record<string, unknown> | null {
+  const hasContent =
+    config.env.some((e) => e.key || e.value) ||
+    config.volumes.some((v) => v.source || v.target) ||
+    config.args
+  if (!hasContent) return null
+  const envDict: Record<string, string> = {}
+  for (const e of config.env) {
+    if (e.key) envDict[e.key] = e.value
+  }
+  const volumesList = config.volumes
+    .filter((v) => v.source || v.target)
+    .map((v) => ({ source: v.source, target: v.target }))
+  const result: Record<string, unknown> = {}
+  if (Object.keys(envDict).length) result.env = envDict
+  if (volumesList.length) result.volumes = volumesList
+  if (config.args) result.args = config.args
+  return Object.keys(result).length ? result : null
+}
+
 const apps = ref<any[]>([])
 const allHosts = ref<any[]>([])
 const cmdbTree = ref<any[]>([])
 const registries = ref<ImageRegistry[]>([])
 const gitRegistries = ref<Array<{ id: number; name: string }>>([])
+const credentials = ref<any[]>([])
 const loading = ref(false)
 const saving = ref(false)
 const deleting = ref(false)
@@ -42,7 +102,7 @@ const selectedEnvId = ref<number | null>(null)
 const isNewEnv = ref(false)
 
 const envForm = ref({
-  deploy_type: 'docker' as 'docker' | 'git',
+  deploy_type: 'docker' as 'docker' | 'git' | 'k8s',
   registry_id: null as number | null,
   env_name: 'dev',
   image_repo: '',
@@ -56,15 +116,89 @@ const envForm = ref({
   publish_target: 'remote' as 'local' | 'remote',
   approval_required: false,
   port_mappings: '',
+  container_port: 80,
   network_mode: 'bridge',
   container_args: '',
+  env_vars: [] as Array<{ key: string; value: string }>,
+  volumes: [] as Array<{ source: string; target: string }>,
   host_ids: [] as number[],
   node_ids: [] as number[],
+  // k8s fields
+  kubeconfig_id: null as number | null,
+  kubeconfig_context: '',
+  k8s_namespace: '',
+  k8s_service_enabled: false,
+  k8s_service_type: 'ClusterIP',
+  k8s_service_port: null as number | null,
+  k8s_replicas: 1,
+  k8s_strategy: 'rolling',
+  k8s_canary_weight: null as number | null,
+  k8s_health_check_path: '',
+  k8s_readiness_probe_delay: null as number | null,
+  k8s_configmap_enabled: false,
+  k8s_configmap_data: null as Record<string, unknown> | null,
+  k8s_pvc_enabled: false,
+  k8s_pvc_size: '',
+  k8s_pvc_storage_class: '',
+  k8s_volume_mount_path: '',
+  image_pull_secret_name: '',
 })
 
+const hostConfigs = ref<Record<number, DockerBindingConfig>>({})
+const nodeConfigs = ref<Record<number, DockerBindingConfig>>({})
+const hostBindingIds = ref<Record<number, number>>({})
+const nodeBindingIds = ref<Record<number, number>>({})
+
+const configDialogVisible = ref(false)
+const configDialogTarget = ref<'host' | 'node'>('host')
+const configDialogBindingId = ref(0)
+const configDialogName = ref('')
+const configForm = ref<DockerBindingConfig>(defaultDockerConfig())
+
 const isGitDeploy = computed(() => envForm.value.deploy_type === 'git')
+const isK8sDeploy = computed(() => envForm.value.deploy_type === 'k8s')
 const isLocalPublish = computed(() => isGitDeploy.value && envForm.value.publish_target === 'local')
-const isRemotePublish = computed(() => !isGitDeploy.value || envForm.value.publish_target === 'remote')
+const isRemotePublish = computed(() => (!isGitDeploy.value && !isK8sDeploy.value) || envForm.value.publish_target === 'remote')
+const kubeconfigCredentials = computed(() => credentials.value.filter((c: any) => c.cred_type === 'kubeconfig'))
+
+function flattenTree(nodes: any[]): Map<number, string> {
+  const map = new Map<number, string>()
+  function walk(list: any[]) {
+    for (const n of list) {
+      map.set(n.id, n.name)
+      if (n.children?.length) walk(n.children)
+    }
+  }
+  walk(nodes)
+  return map
+}
+
+const nodeNameMap = computed(() => flattenTree(cmdbTree.value))
+
+const hostBindingRows = computed(() =>
+  envForm.value.host_ids.map((id) => {
+    const host = allHosts.value.find((h: any) => h.id === id)
+    return {
+      host_id: id,
+      binding_id: hostBindingIds.value[id] || 0,
+      name: host?.name ?? `#${id}`,
+      hostname: host?.hostname ?? '',
+      hasConfig: !!hostConfigs.value[id],
+    }
+  }),
+)
+
+const nodeBindingRows = computed(() =>
+  envForm.value.node_ids.map((id) => {
+    const name = nodeNameMap.value.get(id) ?? `#${id}`
+    return {
+      node_id: id,
+      binding_id: nodeBindingIds.value[id] || 0,
+      name,
+      hasConfig: !!nodeConfigs.value[id],
+    }
+  }),
+)
 
 const selectedApp = computed(() => apps.value.find((a) => a.id === selectedAppId.value) || null)
 
@@ -109,18 +243,20 @@ const editingEnv = computed(() => {
 const showForm = computed(() => !!selectedAppId.value && (isNewEnv.value || !!selectedEnvId.value))
 
 function deployTypeLabel(type?: string) {
+  if (type === 'k8s') return 'K8s'
   if (type === 'git') return 'Git'
   return 'Docker'
 }
 
 function deployTypeTag(type?: string) {
+  if (type === 'k8s') return 'warning'
   if (type === 'git') return 'success'
   return 'info'
 }
 
 function defaultEnvForm() {
   return {
-    deploy_type: 'docker' as 'docker' | 'git',
+    deploy_type: 'docker' as 'docker' | 'git' | 'k8s',
     registry_id: registries.value[0]?.id ?? null,
     env_name: defaultEnvCode(),
     image_repo: '',
@@ -135,16 +271,38 @@ function defaultEnvForm() {
     publish_target: 'remote' as 'local' | 'remote',
     approval_required: false,
     port_mappings: '8080:8080',
+    container_port: 80,
     network_mode: 'bridge',
     container_args: '',
+    env_vars: [] as Array<{ key: string; value: string }>,
+    volumes: [] as Array<{ source: string; target: string }>,
     host_ids: [] as number[],
     node_ids: [] as number[],
+    // k8s fields
+    kubeconfig_id: null as number | null,
+    kubeconfig_context: '',
+    k8s_namespace: '',
+    k8s_service_enabled: false,
+    k8s_service_type: 'ClusterIP',
+    k8s_service_port: null as number | null,
+    k8s_replicas: 1,
+    k8s_strategy: 'rolling',
+    k8s_canary_weight: null as number | null,
+    k8s_health_check_path: '',
+    k8s_readiness_probe_delay: null as number | null,
+    k8s_configmap_enabled: false,
+    k8s_configmap_data: null as Record<string, unknown> | null,
+    k8s_pvc_enabled: false,
+    k8s_pvc_size: '',
+    k8s_pvc_storage_class: '',
+    k8s_volume_mount_path: '',
+    image_pull_secret_name: '',
   }
 }
 
 function loadEnvToForm(env: any) {
   envForm.value = {
-    deploy_type: env.deploy_type === 'git' ? 'git' : 'docker',
+    deploy_type: env.deploy_type === 'k8s' ? 'k8s' : env.deploy_type === 'git' ? 'git' : 'docker',
     registry_id: env.registry_id ?? registries.value[0]?.id ?? null,
     env_name: env.env_name,
     image_repo: env.image_repo || '',
@@ -160,9 +318,58 @@ function loadEnvToForm(env: any) {
     port_mappings: env.port_mappings || (env.container_port ? `${env.container_port}:${env.container_port}` : ''),
     network_mode: env.network_mode || 'bridge',
     container_args: env.container_args || '',
+    env_vars: env.env_vars
+      ? Object.entries(env.env_vars).map(([k, v]) => ({ key: k, value: String(v) }))
+      : [],
+    volumes: env.volumes
+      ? env.volumes.map((v: any) => ({ source: v.source || '', target: v.target || '' }))
+      : [],
     host_ids: env.publish_target === 'local' ? [] : [...(env.host_ids || [])],
-    node_ids: env.publish_target === 'local' ? [] : [...(env.node_ids || [])].map((id) => Number(id)),
+    node_ids: env.publish_target === 'local' ? [] : [...(env.node_ids || [])].map((id: any) => Number(id)),
+    // k8s
+    kubeconfig_id: env.kubeconfig_id ?? null,
+    kubeconfig_context: env.kubeconfig_context || '',
+    k8s_namespace: env.k8s_namespace || '',
+    k8s_service_enabled: !!env.k8s_service_enabled,
+    k8s_service_type: env.k8s_service_type || 'ClusterIP',
+    k8s_service_port: env.k8s_service_port ?? null,
+    k8s_replicas: env.k8s_replicas || 1,
+    k8s_strategy: env.k8s_strategy || 'rolling',
+    k8s_canary_weight: env.k8s_canary_weight ?? null,
+    k8s_health_check_path: env.k8s_health_check_path || '',
+    k8s_readiness_probe_delay: env.k8s_readiness_probe_delay ?? null,
+    k8s_configmap_enabled: !!env.k8s_configmap_enabled,
+    k8s_configmap_data: env.k8s_configmap_data ? (typeof env.k8s_configmap_data === 'string' ? env.k8s_configmap_data : JSON.stringify(env.k8s_configmap_data, null, 2)) : null,
+    k8s_pvc_enabled: !!env.k8s_pvc_enabled,
+    k8s_pvc_size: env.k8s_pvc_size || '',
+    k8s_pvc_storage_class: env.k8s_pvc_storage_class || '',
+    k8s_volume_mount_path: env.k8s_volume_mount_path || '',
+    image_pull_secret_name: env.image_pull_secret_name || '',
   }
+  const hc: Record<number, DockerBindingConfig> = {}
+  const hbIds: Record<number, number> = {}
+  if (Array.isArray(env.host_bindings)) {
+    for (const b of env.host_bindings) {
+      if (b.host_id) {
+        hc[b.host_id] = dockerConfigFromApi(b.config)
+        if (b.id) hbIds[b.host_id] = b.id
+      }
+    }
+  }
+  hostConfigs.value = hc
+  hostBindingIds.value = hbIds
+  const nc: Record<number, DockerBindingConfig> = {}
+  const nbIds: Record<number, number> = {}
+  if (Array.isArray(env.node_bindings)) {
+    for (const b of env.node_bindings) {
+      if (b.node_id) {
+        nc[b.node_id] = dockerConfigFromApi(b.config)
+        if (b.id) nbIds[b.node_id] = b.id
+      }
+    }
+  }
+  nodeConfigs.value = nc
+  nodeBindingIds.value = nbIds
 }
 
 async function loadGitRegistries() {
@@ -171,6 +378,15 @@ async function loadGitRegistries() {
     gitRegistries.value = data.filter((r) => r.provider === 'git').map((r) => ({ id: r.id, name: r.name }))
   } catch {
     gitRegistries.value = []
+  }
+}
+
+async function loadCredentials() {
+  try {
+    const { data } = await cmdbApi.credentials()
+    credentials.value = data
+  } catch {
+    credentials.value = []
   }
 }
 
@@ -306,6 +522,10 @@ function startNewEnv() {
   isNewEnv.value = true
   selectedEnvId.value = null
   envForm.value = { ...defaultEnvForm(), env_name: availableEnvCode() }
+  hostConfigs.value = {}
+  nodeConfigs.value = {}
+  hostBindingIds.value = {}
+  nodeBindingIds.value = {}
 }
 
 async function searchImageRepos(query: string, cb: (items: Array<{ value: string; registry_id?: number }>) => void) {
@@ -355,9 +575,77 @@ function formatEnvBindings(env: any) {
   return summary || '-'
 }
 
+function openConfigDialog(target: 'host' | 'node', id: number, name: string) {
+  configDialogTarget.value = target
+  configDialogBindingId.value = id
+  configDialogName.value = name
+  const configs = target === 'host' ? hostConfigs.value : nodeConfigs.value
+  configForm.value = configs[id]
+    ? JSON.parse(JSON.stringify(configs[id]))
+    : defaultDockerConfig()
+  configDialogVisible.value = true
+}
+
+function saveConfigDialog() {
+  const configs =
+    configDialogTarget.value === 'host' ? hostConfigs : nodeConfigs
+  const apiConfig = dockerConfigToApi(configForm.value)
+  if (apiConfig) {
+    configs.value = { ...configs.value, [configDialogBindingId.value]: configForm.value }
+  } else {
+    const updated = { ...configs.value }
+    delete updated[configDialogBindingId.value]
+    configs.value = updated
+  }
+  configDialogVisible.value = false
+}
+
+function clearConfigDialog() {
+  configForm.value = defaultDockerConfig()
+}
+
+function addEnvRow() {
+  if (configForm.value.env.length && configForm.value.env[configForm.value.env.length - 1].key === '') return
+  configForm.value.env.push({ key: '', value: '' })
+}
+
+function removeEnvRow(index: number) {
+  configForm.value.env.splice(index, 1)
+  if (!configForm.value.env.length) configForm.value.env.push({ key: '', value: '' })
+}
+
+function addVolumeRow() {
+  if (configForm.value.volumes.length && configForm.value.volumes[configForm.value.volumes.length - 1].source === '' && configForm.value.volumes[configForm.value.volumes.length - 1].target === '') return
+  configForm.value.volumes.push({ source: '', target: '' })
+}
+
+function removeVolumeRow(index: number) {
+  configForm.value.volumes.splice(index, 1)
+}
+
+function removeHostBinding(hostId: number) {
+  envForm.value.host_ids = envForm.value.host_ids.filter((id) => id !== hostId)
+  const updated = { ...hostConfigs.value }
+  delete updated[hostId]
+  hostConfigs.value = updated
+  const updatedIds = { ...hostBindingIds.value }
+  delete updatedIds[hostId]
+  hostBindingIds.value = updatedIds
+}
+
+function removeNodeBinding(nodeId: number) {
+  envForm.value.node_ids = envForm.value.node_ids.filter((id) => id !== nodeId)
+  const updated = { ...nodeConfigs.value }
+  delete updated[nodeId]
+  nodeConfigs.value = updated
+  const updatedIds = { ...nodeBindingIds.value }
+  delete updatedIds[nodeId]
+  nodeBindingIds.value = updatedIds
+}
+
 async function saveEnv() {
   if (!projectStore.currentProjectId || !selectedAppId.value) return
-  if (isRemotePublish.value && !envForm.value.host_ids.length && !envForm.value.node_ids.length) {
+  if (isRemotePublish.value && !isK8sDeploy.value && !envForm.value.host_ids.length && !envForm.value.node_ids.length) {
     ElMessage.warning('远程发布请绑定 CMDB 子目录或宿主机')
     return
   }
@@ -381,16 +669,75 @@ async function saveEnv() {
       return
     }
   }
+  const hostBindingsPayload = envForm.value.host_ids.map((id) => ({
+    host_id: id,
+    id: hostBindingIds.value[id] || undefined,
+    config: dockerConfigToApi(hostConfigs.value[id] ?? defaultDockerConfig()),
+  }))
+  const nodeBindingsPayload = envForm.value.node_ids.map((id) => ({
+    node_id: id,
+    id: nodeBindingIds.value[id] || undefined,
+    config: dockerConfigToApi(nodeConfigs.value[id] ?? defaultDockerConfig()),
+  }))
+  const plainHostIds = envForm.value.host_ids.filter((id) => !hostConfigs.value[id])
+  const plainNodeIds = envForm.value.node_ids.filter((id) => !nodeConfigs.value[id])
   const payload = {
     ...envForm.value,
-    host_ids: isLocalPublish.value ? [] : envForm.value.host_ids,
-    node_ids: isLocalPublish.value ? [] : envForm.value.node_ids,
+    env_vars: (() => {
+      const dict: Record<string, string> = {}
+      for (const e of envForm.value.env_vars) {
+        if (e.key) dict[e.key] = e.value
+      }
+      return Object.keys(dict).length ? dict : null
+    })(),
+    volumes: envForm.value.volumes
+      .filter(v => v.source || v.target)
+      .map(v => ({ source: v.source, target: v.target })),
+    host_ids: isLocalPublish.value ? [] : plainHostIds,
+    node_ids: isLocalPublish.value ? [] : plainNodeIds,
+    host_bindings: isLocalPublish.value ? [] : hostBindingsPayload.filter((b) => b.config !== null),
+    node_bindings: isLocalPublish.value ? [] : nodeBindingsPayload.filter((b) => b.config !== null),
     ...(isGitDeploy.value
       ? {
           build_language: 'none',
           build_language_version: '',
           auto_install_runtime: false,
           git_workdir: null,
+        }
+      : {}),
+    ...(isK8sDeploy.value
+      ? {
+          kubeconfig_id: envForm.value.kubeconfig_id,
+          kubeconfig_context: envForm.value.kubeconfig_context || null,
+          k8s_namespace: envForm.value.k8s_namespace,
+          k8s_service_enabled: envForm.value.k8s_service_enabled,
+          k8s_service_type: envForm.value.k8s_service_type || null,
+          k8s_service_port: envForm.value.k8s_service_port || null,
+          k8s_replicas: envForm.value.k8s_replicas || 1,
+          k8s_strategy: envForm.value.k8s_strategy || 'rolling',
+          k8s_canary_weight: envForm.value.k8s_canary_weight || null,
+          k8s_health_check_path: envForm.value.k8s_health_check_path || null,
+          k8s_readiness_probe_delay: envForm.value.k8s_readiness_probe_delay || null,
+          k8s_configmap_enabled: envForm.value.k8s_configmap_enabled,
+          k8s_configmap_data: (() => {
+            const raw = envForm.value.k8s_configmap_data
+            if (!raw) return null
+            if (typeof raw === 'string') {
+              try { return JSON.parse(raw) } catch { return null }
+            }
+            return raw
+          })(),
+          k8s_pvc_enabled: envForm.value.k8s_pvc_enabled,
+          k8s_pvc_size: envForm.value.k8s_pvc_size || null,
+          k8s_pvc_storage_class: envForm.value.k8s_pvc_storage_class || null,
+          k8s_volume_mount_path: envForm.value.k8s_volume_mount_path || null,
+          image_pull_secret_name: envForm.value.image_pull_secret_name || null,
+          container_port: envForm.value.container_port,
+          publish_target: 'remote',
+          host_ids: [],
+          node_ids: [],
+          host_bindings: [],
+          node_bindings: [],
         }
       : {}),
   }
@@ -459,7 +806,7 @@ async function removeEnv(env: any) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadRegistries(), loadCmdbTree(), loadGitRegistries(), envDefinitions.load()])
+  await Promise.all([loadRegistries(), loadCmdbTree(), loadGitRegistries(), loadCredentials(), envDefinitions.load()])
   await projectStore.fetchProjects()
   try {
     const { data } = await projectApi.list()
@@ -476,6 +823,10 @@ watch(
     if (target === 'local') {
       envForm.value.host_ids = []
       envForm.value.node_ids = []
+      hostConfigs.value = {}
+      nodeConfigs.value = {}
+      hostBindingIds.value = {}
+      nodeBindingIds.value = {}
     }
   },
 )
@@ -623,6 +974,7 @@ watch(() => projectStore.currentProjectId, () => {
           <el-radio-group v-model="envForm.deploy_type" :disabled="!canManageApp || !!editingEnv">
             <el-radio-button label="docker">Docker 镜像</el-radio-button>
             <el-radio-button label="git">Git 代码</el-radio-button>
+            <el-radio-button label="k8s">K8s 部署</el-radio-button>
           </el-radio-group>
         </el-form-item>
         <template v-if="isGitDeploy">
@@ -681,9 +1033,9 @@ watch(() => projectStore.currentProjectId, () => {
               <el-radio-button label="local">本机</el-radio-button>
               <el-radio-button label="remote">远程机器</el-radio-button>
             </el-radio-group>
-          </el-form-item>
+        </el-form-item>
         </template>
-        <template v-else>
+        <template v-else-if="envForm.deploy_type === 'docker'">
         <el-form-item label="镜像仓库源">
           <el-select
             v-model="envForm.registry_id"
@@ -752,8 +1104,118 @@ watch(() => projectStore.currentProjectId, () => {
             :disabled="!canManageApp"
           />
         </el-form-item>
+        <el-form-item label="环境变量">
+          <div class="kv-list">
+            <div v-for="(item, idx) in envForm.env_vars" :key="idx" class="kv-row">
+              <el-input v-model="item.key" placeholder="变量名" class="kv-key" :disabled="!canManageApp" />
+              <el-input v-model="item.value" placeholder="变量值" class="kv-value" :disabled="!canManageApp" />
+              <el-button link type="danger" :disabled="!canManageApp" @click="envForm.env_vars.splice(idx, 1)">
+                <el-icon><Delete /></el-icon>
+              </el-button>
+            </div>
+            <el-button v-if="canManageApp" link type="primary" @click="envForm.env_vars.push({ key: '', value: '' })">
+              <el-icon><Plus /></el-icon> 添加变量
+            </el-button>
+          </div>
+        </el-form-item>
+        <el-form-item label="数据卷">
+          <div class="kv-list">
+            <div v-for="(item, idx) in envForm.volumes" :key="idx" class="kv-row">
+              <el-input v-model="item.source" placeholder="源路径" class="kv-key" :disabled="!canManageApp" />
+              <span class="kv-sep">:</span>
+              <el-input v-model="item.target" placeholder="目标路径" class="kv-value" :disabled="!canManageApp" />
+              <el-button link type="danger" :disabled="!canManageApp" @click="envForm.volumes.splice(idx, 1)">
+                <el-icon><Delete /></el-icon>
+              </el-button>
+            </div>
+            <el-button v-if="canManageApp" link type="primary" @click="envForm.volumes.push({ source: '', target: '' })">
+              <el-icon><Plus /></el-icon> 添加数据卷
+            </el-button>
+          </div>
+        </el-form-item>
         </template>
-        <template v-if="isRemotePublish">
+        <template v-else-if="isK8sDeploy">
+          <el-form-item label="Kubeconfig 凭证">
+            <el-select v-model="envForm.kubeconfig_id" clearable placeholder="选择 Kubeconfig 凭证" style="width: 100%" :disabled="!canManageApp">
+              <el-option v-for="c in kubeconfigCredentials" :key="c.id" :label="c.name" :value="c.id" />
+            </el-select>
+            <p class="field-hint">在「密钥中心 → 凭证管理」中添加 Kubeconfig 类型凭证。</p>
+          </el-form-item>
+          <el-form-item label="K8s Context">
+            <el-input v-model="envForm.kubeconfig_context" placeholder="可选，默认使用当前 context" :disabled="!canManageApp" />
+          </el-form-item>
+          <el-form-item label="命名空间" required>
+            <el-input v-model="envForm.k8s_namespace" placeholder="如 production" :disabled="!canManageApp" />
+          </el-form-item>
+          <el-form-item label="容器端口">
+            <el-input-number v-model="envForm.container_port" :min="1" :max="65535" :disabled="!canManageApp" />
+          </el-form-item>
+          <el-form-item label="副本数">
+            <el-input-number v-model="envForm.k8s_replicas" :min="1" :max="100" :disabled="!canManageApp" />
+          </el-form-item>
+          <el-form-item label="部署策略">
+            <el-radio-group v-model="envForm.k8s_strategy" :disabled="!canManageApp">
+              <el-radio-button label="rolling">滚动更新</el-radio-button>
+              <el-radio-button label="blue_green">蓝绿部署</el-radio-button>
+              <el-radio-button label="canary">金丝雀发布</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item v-if="envForm.k8s_strategy === 'canary'" label="金丝雀权重">
+            <el-input-number v-model="envForm.k8s_canary_weight" :min="1" :max="99" :disabled="!canManageApp" />
+            <p class="field-hint">流量百分比，需 nginx-ingress 支持。</p>
+          </el-form-item>
+          <el-form-item label="健康检查路径">
+            <el-input v-model="envForm.k8s_health_check_path" placeholder="/health" :disabled="!canManageApp" />
+          </el-form-item>
+          <el-form-item label="就绪延迟">
+            <el-input-number v-model="envForm.k8s_readiness_probe_delay" :min="0" :max="300" :disabled="!canManageApp" />
+            <p class="field-hint">探针初始延迟（秒）</p>
+          </el-form-item>
+          <el-divider content-position="left">服务</el-divider>
+          <el-form-item label="启用 Service">
+            <el-switch v-model="envForm.k8s_service_enabled" :disabled="!canManageApp" active-text="自动创建 Service" inactive-text="不创建" />
+          </el-form-item>
+          <template v-if="envForm.k8s_service_enabled">
+            <el-form-item label="Service 类型">
+              <el-select v-model="envForm.k8s_service_type" :disabled="!canManageApp" style="width: 200px">
+                <el-option label="ClusterIP" value="ClusterIP" />
+                <el-option label="NodePort" value="NodePort" />
+                <el-option label="LoadBalancer" value="LoadBalancer" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="Service 端口">
+              <el-input-number v-model="envForm.k8s_service_port" :min="1" :max="65535" :disabled="!canManageApp" />
+            </el-form-item>
+          </template>
+          <el-divider content-position="left">配置与存储</el-divider>
+          <el-form-item label="ConfigMap">
+            <el-switch v-model="envForm.k8s_configmap_enabled" :disabled="!canManageApp" active-text="自动创建 ConfigMap" inactive-text="不创建" />
+          </el-form-item>
+          <template v-if="envForm.k8s_configmap_enabled">
+            <el-form-item label="配置数据">
+              <el-input v-model="envForm.k8s_configmap_data" type="textarea" :rows="3" placeholder='{"key": "value"}' :disabled="!canManageApp" />
+              <p class="field-hint">JSON 格式的配置键值对。</p>
+            </el-form-item>
+          </template>
+          <el-form-item label="PVC">
+            <el-switch v-model="envForm.k8s_pvc_enabled" :disabled="!canManageApp" active-text="自动创建 PVC" inactive-text="不创建" />
+          </el-form-item>
+          <template v-if="envForm.k8s_pvc_enabled">
+            <el-form-item label="存储大小">
+              <el-input v-model="envForm.k8s_pvc_size" placeholder="如 10Gi" style="width: 200px" :disabled="!canManageApp" />
+            </el-form-item>
+            <el-form-item label="StorageClass">
+              <el-input v-model="envForm.k8s_pvc_storage_class" placeholder="可选" :disabled="!canManageApp" />
+            </el-form-item>
+          </template>
+          <el-form-item label="挂载路径">
+            <el-input v-model="envForm.k8s_volume_mount_path" placeholder="如 /data" :disabled="!canManageApp" />
+          </el-form-item>
+          <el-form-item label="拉取密钥">
+            <el-input v-model="envForm.image_pull_secret_name" placeholder="可选，Private Registry 的 Secret 名称" :disabled="!canManageApp" />
+          </el-form-item>
+        </template>
+        <template v-if="!isK8sDeploy && isRemotePublish">
         <el-form-item label="CMDB 子目录">
           <el-tree-select
             v-model="envForm.node_ids"
@@ -772,6 +1234,29 @@ watch(() => projectStore.currentProjectId, () => {
             class="cmdb-tree-select"
             :disabled="!canManageApp"
           />
+          <el-table v-if="nodeBindingRows.length" :data="nodeBindingRows" size="small" class="binding-table">
+            <el-table-column label="名称" min-width="140">
+              <template #default="{ row }">
+                <el-icon :size="14"><Folder /></el-icon>
+                <span class="binding-name">{{ row.name }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="类型" width="80">
+              <template #default>目录</template>
+            </el-table-column>
+            <el-table-column label="配置" width="90">
+              <template #default="{ row }">
+                <el-tag v-if="row.hasConfig" size="small" type="warning" effect="plain">已配置</el-tag>
+                <span v-else class="text-muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canManageApp" label="操作" width="154">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openConfigDialog('node', row.node_id, row.name)">配置</el-button>
+                <el-button link type="danger" size="small" @click="removeNodeBinding(row.node_id)">移除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
         </el-form-item>
         <el-form-item label="单独宿主机">
           <el-select
@@ -783,6 +1268,34 @@ watch(() => projectStore.currentProjectId, () => {
           >
             <el-option v-for="h in allHosts" :key="h.id" :label="`${h.name} (${h.hostname})`" :value="h.id" />
           </el-select>
+          <el-table v-if="hostBindingRows.length" :data="hostBindingRows" size="small" class="binding-table">
+            <el-table-column label="名称" min-width="140">
+              <template #default="{ row }">
+                <el-icon :size="14"><Monitor /></el-icon>
+                <span class="binding-name">{{ row.name }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="类型" width="80">
+              <template #default>主机</template>
+            </el-table-column>
+            <el-table-column label="主机名" min-width="120">
+              <template #default="{ row }">
+                <span class="mono">{{ row.hostname }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="配置" width="90">
+              <template #default="{ row }">
+                <el-tag v-if="row.hasConfig" size="small" type="warning" effect="plain">已配置</el-tag>
+                <span v-else class="text-muted">-</span>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canManageApp" label="操作" width="154">
+              <template #default="{ row }">
+                <el-button link type="primary" size="small" @click="openConfigDialog('host', row.host_id, row.name)">配置</el-button>
+                <el-button link type="danger" size="small" @click="removeHostBinding(row.host_id)">移除</el-button>
+              </template>
+            </el-table-column>
+          </el-table>
         </el-form-item>
         </template>
         <el-form-item v-if="isGitDeploy" label="编译镜像">
@@ -856,6 +1369,99 @@ watch(() => projectStore.currentProjectId, () => {
       </el-button>
     </template>
   </el-dialog>
+
+  <el-dialog
+    v-model="configDialogVisible"
+    :title="`绑定配置 - ${configDialogName}`"
+    width="600px"
+    destroy-on-close
+    @closed="configForm = defaultDockerConfig()"
+  >
+    <el-alert type="info" :closable="false" show-icon style="margin-bottom: 16px">
+      端口映射、网络模式继承自任务默认配置；此处仅覆盖环境变量、数据卷和额外参数。
+    </el-alert>
+    <el-form :model="configForm" label-width="90px">
+      <el-form-item label="环境变量">
+        <div class="kv-list">
+          <div
+            v-for="(item, index) in configForm.env"
+            :key="index"
+            class="kv-row"
+          >
+            <el-input
+              v-model="item.key"
+              placeholder="变量名"
+              class="kv-key"
+            />
+            <el-input
+              v-model="item.value"
+              placeholder="变量值"
+              class="kv-value"
+            />
+            <el-button
+              link
+              type="danger"
+              :disabled="configForm.env.length <= 1"
+              @click="removeEnvRow(index)"
+            >
+              <el-icon><Delete /></el-icon>
+            </el-button>
+          </div>
+          <el-button link type="primary" @click="addEnvRow">
+            <el-icon><Plus /></el-icon>
+            添加变量
+          </el-button>
+        </div>
+      </el-form-item>
+      <el-form-item label="数据卷">
+        <div class="kv-list">
+          <div
+            v-for="(item, index) in configForm.volumes"
+            :key="index"
+            class="kv-row"
+          >
+            <el-input
+              v-model="item.source"
+              placeholder="源路径"
+              class="kv-key"
+            />
+            <span class="kv-sep">:</span>
+            <el-input
+              v-model="item.target"
+              placeholder="目标路径"
+              class="kv-value"
+            />
+            <el-button
+              link
+              type="danger"
+              @click="removeVolumeRow(index)"
+            >
+              <el-icon><Delete /></el-icon>
+            </el-button>
+          </div>
+          <el-button link type="primary" @click="addVolumeRow">
+            <el-icon><Plus /></el-icon>
+            添加数据卷
+          </el-button>
+        </div>
+      </el-form-item>
+      <el-form-item label="额外参数">
+        <el-input
+          v-model="configForm.args"
+          type="textarea"
+          :rows="3"
+          placeholder="--restart=always"
+        />
+      </el-form-item>
+    </el-form>
+    <div style="text-align: right; margin-top: 16px">
+      <el-button @click="clearConfigDialog" type="warning" plain>清空配置</el-button>
+    </div>
+    <template #footer>
+      <el-button @click="configDialogVisible = false">取消</el-button>
+      <el-button type="primary" @click="saveConfigDialog">保存</el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -866,7 +1472,7 @@ watch(() => projectStore.currentProjectId, () => {
   margin-bottom: 14px;
   padding: 10px 14px;
   border-radius: 8px;
-  background: #fff;
+  background: var(--el-bg-color);
   border: 1px solid var(--el-border-color-lighter);
 }
 .filter-label {
@@ -961,5 +1567,40 @@ watch(() => projectStore.currentProjectId, () => {
 }
 :deep(.cmdb-tree-select .el-select__wrapper) {
   min-height: 32px;
+}
+.binding-table {
+  margin-top: 10px;
+  border-radius: 6px;
+}
+.binding-name {
+  margin-left: 4px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.text-muted {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+.kv-list {
+  width: 100%;
+}
+.kv-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.kv-key {
+  flex: 1;
+  min-width: 0;
+}
+.kv-value {
+  flex: 1;
+  min-width: 0;
+}
+.kv-sep {
+  font-weight: 600;
+  color: var(--el-text-color-secondary);
+  flex-shrink: 0;
 }
 </style>

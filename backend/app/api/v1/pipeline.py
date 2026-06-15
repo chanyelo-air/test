@@ -39,6 +39,7 @@ from app.services.approval_rate_limit import (
     is_approval_allowed,
     record_approval_failure,
 )
+from app.services.pipeline_build_number import next_build_number, resolve_run_build_number
 from app.services.pipeline_approval import (
     PipelineApprovalError,
     assign_verification_code,
@@ -367,20 +368,16 @@ def _iso_utc(dt: datetime | None) -> str | None:
 
 
 def _next_build_number(db: Session, app_env_id: int) -> int:
-    """每个任务环境（app_env）独立递增，从 1 开始，类似 Jenkins BUILD_NUMBER。"""
-    current = (
-        db.query(func.max(PipelineRun.build_number))
-        .filter(PipelineRun.app_env_id == app_env_id)
-        .scalar()
-    )
-    return int(current or 0) + 1
+    return next_build_number(db, app_env_id)
 
 
 def _run_out(db: Session, run: PipelineRun, *, include_logs: bool = False) -> PipelineRunOut | PipelineRunDetailOut:
+    build_number = resolve_run_build_number(db, run, persist=True)
     app = db.query(App).filter(App.id == run.app_id).first()
     env = db.query(AppEnv).filter(AppEnv.id == run.app_env_id).first()
     user = db.query(User).filter(User.id == run.triggered_by).first()
     approver = db.query(User).filter(User.id == run.approved_by).first() if run.approved_by else None
+    deploy_type = (getattr(run, "deploy_type", None) or "docker").strip().lower()
     base = {
         "id": run.id,
         "project_id": run.project_id,
@@ -389,7 +386,7 @@ def _run_out(db: Session, run: PipelineRun, *, include_logs: bool = False) -> Pi
         "image_tag": run.image_tag,
         "deploy_type": getattr(run, "deploy_type", None) or "docker",
         "git_ref_type": getattr(run, "git_ref_type", None),
-        "build_number": getattr(run, "build_number", None),
+        "build_number": build_number,
         "build_id": getattr(run, "build_id", None),
         "publish_target": getattr(run, "publish_target", None),
         "artifact_type": getattr(run, "artifact_type", None),
@@ -403,8 +400,8 @@ def _run_out(db: Session, run: PipelineRun, *, include_logs: bool = False) -> Pi
         "finished_at": _utc_dt(run.finished_at),
         "app_name": app.name if app else None,
         "env_name": env.env_name if env else None,
-        "image_repo": env.image_repo if env else None,
-        "git_repo_url": env.git_repo_url if env else None,
+        "image_repo": env.image_repo if env and deploy_type == "docker" else None,
+        "git_repo_url": env.git_repo_url if env and deploy_type == "git" else None,
         "triggered_by_username": user.username if user else None,
         "approved_by_username": approver.username if approver else None,
         "approved_at": _utc_dt(run.approved_at),
@@ -592,7 +589,10 @@ def list_runs(
         .limit(50)
         .all()
     )
-    return [_run_out(db, run) for run in _filter_viewable_runs(db, user, runs)]
+    viewable = _filter_viewable_runs(db, user, runs)
+    result = [_run_out(db, run) for run in viewable]
+    db.commit()
+    return result
 
 
 @router.get("/runs/{run_id}", response_model=PipelineRunDetailOut)

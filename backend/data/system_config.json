@@ -1,6 +1,10 @@
 {
-  "database_url": "aXQzYGDgQbyFaE0p3Aaw8RcdQ0iaxzx3Zn7xWQTs0Jx+aKc5Udato8cVeECJx16lCAhWSLFOpsHwfIo=",
-  "redis_url": "RfbZ5/xyfOu9toAgO4fVQ6/3J86kkito++J1Pl2OUR/wV48Vq5dSCtdL8mZw1HTYBIXqS7lkZ8KySmiVe+RCvA==",
-  "celery_broker_url": "8269Q8qaFvuikFxuUwiwmF4aaspP063062ezLiwo6ksA+QQ/yKPIDRF/T6vzc10t0djXfAfeRX8TM5EoIzUIVg==",
-  "celery_result_backend": "+rG+RayOuhFCwajxw4Ulbz/7ukMiyiL6FHVd8mPSQigvofCforEjGTKLRVo6L8bNOJ1/G4arfJptCa0I8JRqTQ=="
+  "celery_result_backend": "9MfLOGKR1uZWL4EZo+PAQhuq5OoYP9PIHPumJ8mpTScqKfyHgbSprwLkUBjTGsgZ9l91NdgemxKvQnSVdGZUEw==",
+  "redis_url": "Jo2bidwOz//j1vW19GhYdRdR9R6TFdgIN+0tRQxZhNl3RySGIR5JoqKJT9c1R3D98RjSUr72Tdd/7lt4uTLC/A==",
+  "celery_broker_url": "eeE1f4gh70/QsKlV6oEf/+rJBJ7Ii4rDIGhtSn79I2jFDibd+kYrCwloN08mkk1JtcHzxFMCbnFfomOhf0lyYA==",
+  "database_url": "0bK6PVPLLf54e3phMFDSNTWdD05aNYV2PJqQJzzAQ8JRJxb9KHJxuF332u/h8NwpTpdoz3JsJBCQHbc=",
+  "celery_worker_replicas": "1",
+  "pipeline_celery_fallback_local": "false",
+  "pipeline_use_celery": "true",
+  "celery_worker_concurrency": "2"
 }

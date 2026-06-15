@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
 
 from app.core.database import SessionLocal
+from app.models import NotificationType
+from app.services.notification_service import create_notification
 from app.services.pipeline_result_notify import notify_pipeline_result
 from app.services.pipeline_service import pipeline_service, prune_pipeline_runs
 from app.services.redis_lock import pipeline_lock
@@ -14,7 +16,7 @@ def run_pipeline_task(self, run_id: int) -> dict:
     db = SessionLocal()
     result: dict = {"error": "run not found"}
     try:
-        from app.models import PipelineRun
+        from app.models import App, AppEnv, PipelineRun
 
         run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
         if not run:
@@ -39,6 +41,26 @@ def run_pipeline_task(self, run_id: int) -> dict:
         run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
         if run and run.status in _TERMINAL_STATUSES and prune_pipeline_runs(db, run.app_env_id):
             db.commit()
+
+        # 创建通知
+        if run and run.status in ("success", "failed"):
+            ntype = NotificationType.PIPELINE_SUCCESS if run.status == "success" else NotificationType.PIPELINE_FAILED
+            try:
+                env = db.query(AppEnv).filter(AppEnv.id == run.app_env_id).first()
+                app_name = (db.query(App).filter(App.id == run.app_id).first().name) if run.app_id else ""
+                env_name = env.env_name if env else ""
+                create_notification(
+                    db,
+                    user_id=run.triggered_by,
+                    type=ntype,
+                    title=f"发布{'成功' if run.status == 'success' else '失败'}：{app_name}/{env_name}",
+                    content=f"发布 #{run.build_number or run.id} — {run.image_tag}",
+                    resource_type="pipeline_run",
+                    resource_id=run.id,
+                )
+            except Exception:
+                pass
+
         notify_pipeline_result(run_id)
         return result
     finally:

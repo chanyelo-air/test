@@ -40,6 +40,8 @@ def _dingtalk_title(data: dict[str, Any]) -> str:
         return str(data.get("status_label") or "发布结果")
     if event == "pipeline.approval_test":
         return "Webhook 测试"
+    if event and event.startswith("access_request."):
+        return str(data.get("status_label") or "工单通知")
     return "发布审批"
 
 
@@ -66,6 +68,8 @@ def _wecom_markdown(data: dict[str, Any], message: str) -> str:
     event = data.get("event") or ""
     if event == "pipeline.result":
         return _wecom_result_markdown(data, message)
+    if event and event.startswith("access_request."):
+        return _wecom_ticket_markdown(data, message)
     return _wecom_approval_markdown(data, message)
 
 
@@ -73,7 +77,41 @@ def _dingtalk_markdown(data: dict[str, Any], message: str) -> str:
     event = data.get("event") or ""
     if event == "pipeline.result":
         return _dingtalk_result_markdown(data, message)
+    if event and event.startswith("access_request."):
+        return _dingtalk_ticket_markdown(data, message)
     return _dingtalk_approval_markdown(data, message)
+
+
+def _wecom_ticket_markdown(data: dict[str, Any], message: str) -> str:
+    status_label = data.get("status_label") or "工单通知"
+    lines = [f"## {status_label}"]
+    lines.append(f"> **工单**：#{data.get('ticket_id') or '-'}")
+    lines.append(f"> **项目**：{data.get('project_name') or '-'}")
+    lines.append(f"> **申请人**：{data.get('applicant') or '-'}")
+    lines.append(f"> **目标**：{data.get('target') or '-'}")
+    lines.append(f"> **理由**：{data.get('reason') or '-'}")
+    operator = data.get("operator")
+    if operator:
+        lines.append(f"> **操作人**：{operator}")
+    lines.append("")
+    lines.append(message)
+    return "\n".join(lines)
+
+
+def _dingtalk_ticket_markdown(data: dict[str, Any], message: str) -> str:
+    status_label = data.get("status_label") or "工单通知"
+    lines = [f"### {status_label}"]
+    lines.append(f"- **工单**：#{data.get('ticket_id') or '-'}")
+    lines.append(f"- **项目**：{data.get('project_name') or '-'}")
+    lines.append(f"- **申请人**：{data.get('applicant') or '-'}")
+    lines.append(f"- **目标**：{data.get('target') or '-'}")
+    lines.append(f"- **理由**：{data.get('reason') or '-'}")
+    operator = data.get("operator")
+    if operator:
+        lines.append(f"- **操作人**：{operator}")
+    lines.append("")
+    lines.append(message)
+    return "\n".join(lines)
 
 
 def _approval_build_label(data: dict[str, Any]) -> str | None:

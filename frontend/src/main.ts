@@ -10,9 +10,12 @@ import router from './router'
 import { useBrandingStore } from './stores/branding'
 import { useEnvDefinitionsStore } from './stores/envDefinitions'
 import { registerUnauthorizedHandler } from './utils/authSession'
+import { blockGoogleFonts } from './utils/blockGoogleFonts'
 import { useAuthStore } from './stores/auth'
 
 function bootstrap() {
+  blockGoogleFonts()
+
   const app = createApp(App)
   const pinia = createPinia()
 

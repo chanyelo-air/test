@@ -44,6 +44,7 @@ PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("ticket:submit", "提交权限工单", "tickets", "申请主机或应用访问权限"),
     PermissionDef("ticket:approve", "审批权限工单", "tickets", "审批通过后自动写入资产授权"),
     PermissionDef("audit:view", "查看审计日志", "system", "浏览操作审计日志"),
+    PermissionDef("pipeline:k8s_deploy", "K8s 发布", "projects", "触发 K8s 环境部署与回滚"),
 )
 
 PERMISSION_NAV_GROUPS: list[dict] = [
@@ -77,7 +78,7 @@ PERMISSION_NAV_GROUPS: list[dict] = [
                     "app:manage": {"name": "管理任务", "description": "创建与维护任务环境"},
                 },
             },
-            {"title": "发布流水线", "codes": ["pipeline:view", "pipeline:deploy", "pipeline:approve"]},
+            {"title": "发布流水线", "codes": ["pipeline:view", "pipeline:deploy", "pipeline:approve", "pipeline:k8s_deploy"]},
         ],
     },
     {

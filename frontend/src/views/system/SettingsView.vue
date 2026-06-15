@@ -617,7 +617,7 @@ onMounted(async () => {
   width: 200px;
   flex-shrink: 0;
   border-right: 1px solid var(--op-border);
-  background: #f8fafc;
+  background: var(--el-fill-color-light);
   padding: 16px 0;
 }
 
@@ -651,11 +651,11 @@ onMounted(async () => {
 }
 
 .nav-item:hover {
-  background: #eef2f7;
+  background: var(--el-fill-color);
 }
 
 .nav-item.active {
-  background: #eff6ff;
+  background: var(--el-color-primary-light-9);
   color: var(--el-color-primary);
   font-weight: 600;
 }
