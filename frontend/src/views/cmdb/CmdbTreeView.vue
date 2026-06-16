@@ -601,7 +601,7 @@ onMounted(async () => {
               <template v-if="canManage">
                 <el-button size="small" @click="openSyncDialog">手动同步</el-button>
                 <el-button link type="primary" size="small" @click="goSyncRulesSettings">同步规则</el-button>
-                <el-button size="small" :loading="importLoading" @click="triggerImport">导入 Excel</el-button>
+                <el-button v-if="currentNode" size="small" :loading="importLoading" @click="triggerImport">导入 Excel</el-button>
                 <el-button link type="primary" size="small" @click="downloadTemplate">下载模板</el-button>
                 <el-button type="primary" size="small" @click="openHostDialog()">添加主机</el-button>
               </template>
