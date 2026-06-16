@@ -181,7 +181,7 @@ async function loadCredentials() {
 
 async function loadJumpHosts() {
   const { data } = await cmdbApi.allHosts()
-  jumpHosts.value = data.filter((h: any) => h.host_type === 'jump' || h.host_type === 'direct')
+  jumpHosts.value = data.filter((h: any) => h.host_type === 'jump')
 }
 
 async function loadAllHosts() {
