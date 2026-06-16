@@ -18,6 +18,9 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base
 from app.models.credential import validate_kubeconfig
 
+# 注册 cluster 表到元数据（供 Base.metadata.create_all 使用）
+from app.models.cluster_node import ClusterNode, ClusterNodeEvent  # noqa: F401
+
 
 class AuthSource(str, enum.Enum):
     LOCAL = "local"
@@ -705,17 +708,6 @@ class SystemSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
-
-
-class ClusterNodeEvent(Base):
-    __tablename__ = "cluster_node_events"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    node_id: Mapped[str] = mapped_column(String(128), ForeignKey("cluster_nodes.node_id"))
-    event_type: Mapped[str] = mapped_column(String(64))
-    message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    event_metadata: Mapped[dict] = mapped_column("metadata", JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class DeploymentRecord(Base):
