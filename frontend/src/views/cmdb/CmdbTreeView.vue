@@ -27,9 +27,6 @@ const nodeForm = ref({ name: '', description: '' })
 
 const hostDialogVisible = ref(false)
 const editingHost = ref<any>(null)
-interface DockerEnvItem { key: string; value: string }
-interface DockerVolumeItem { source: string; target: string }
-
 const hostForm = ref({
   name: '',
   hostname: '',
@@ -41,11 +38,6 @@ const hostForm = ref({
   inner_ip: '',
   outer_ip: '',
   meta_json: '{}',
-  docker_network: '',
-  docker_env: [] as DockerEnvItem[],
-  docker_volumes: [] as DockerVolumeItem[],
-  docker_ports: [] as string[],
-  docker_args: '',
 })
 
 const bindDialogVisible = ref(false)
@@ -265,8 +257,6 @@ function openHostDialog(host?: any) {
     return
   }
   editingHost.value = host || null
-  const meta = host?.meta || {}
-  const dc = meta.docker || {}
   hostForm.value = host
     ? {
         name: host.name,
@@ -278,12 +268,7 @@ function openHostDialog(host?: any) {
         jump_host_id: host.jump_host_id,
         inner_ip: host.inner_ip || '',
         outer_ip: host.outer_ip || '',
-        meta_json: JSON.stringify(meta, null, 2),
-        docker_network: dc.network || '',
-        docker_env: Object.entries(dc.env || {}).map(([k, v]) => ({ key: k, value: String(v) })),
-        docker_volumes: (dc.volumes || []).map((v: any) => typeof v === 'string' ? { source: v.split(':')[0], target: v.split(':')[1] || '' } : { source: v.source || '', target: v.target || '' }),
-        docker_ports: Array.isArray(dc.ports) ? [...dc.ports] : [],
-        docker_args: dc.args || '',
+        meta_json: JSON.stringify(host.meta || {}, null, 2),
       }
     : {
         name: '',
@@ -296,11 +281,6 @@ function openHostDialog(host?: any) {
         inner_ip: '',
         outer_ip: '',
         meta_json: '{}',
-        docker_network: '',
-        docker_env: [] as { key: string; value: string }[],
-        docker_volumes: [] as { source: string; target: string }[],
-        docker_ports: [] as string[],
-        docker_args: '',
       }
   hostDialogVisible.value = true
 }
@@ -328,25 +308,8 @@ async function saveHost() {
     }
   }
   if (!meta) meta = {}
-  const docker: any = {}
-  if (hostForm.value.docker_network) docker.network = hostForm.value.docker_network
-  const env: Record<string, string> = {}
-  for (const e of hostForm.value.docker_env) {
-    if (e.key.trim()) env[e.key.trim()] = e.value
-  }
-  if (Object.keys(env).length) docker.env = env
-  const vols: string[] = []
-  for (const v of hostForm.value.docker_volumes) {
-    if (v.source.trim() && v.target.trim()) vols.push(`${v.source}:${v.target}`)
-  }
-  if (vols.length) docker.volumes = vols
-  if (hostForm.value.docker_ports.length) docker.ports = [...hostForm.value.docker_ports]
-  if (hostForm.value.docker_args) docker.args = hostForm.value.docker_args
-  if (Object.keys(docker).length) meta.docker = docker
-  else delete meta.docker
-  hostForm.value.meta_json = JSON.stringify(meta, null, 2)
 
-  const { meta_json, docker_network, docker_env, docker_volumes, docker_ports, docker_args, ...rest } = hostForm.value
+  const { meta_json, ...rest } = hostForm.value
   const payload = {
     ...rest,
     inner_ip: hostForm.value.inner_ip || null,
@@ -638,7 +601,7 @@ onMounted(async () => {
               <template v-if="canManage">
                 <el-button size="small" @click="openSyncDialog">手动同步</el-button>
                 <el-button link type="primary" size="small" @click="goSyncRulesSettings">同步规则</el-button>
-                <el-button v-if="currentNode" size="small" :loading="importLoading" @click="triggerImport">导入 Excel</el-button>
+                <el-button size="small" :loading="importLoading" @click="triggerImport">导入 Excel</el-button>
                 <el-button link type="primary" size="small" @click="downloadTemplate">下载模板</el-button>
                 <el-button type="primary" size="small" @click="openHostDialog()">添加主机</el-button>
               </template>
@@ -823,51 +786,10 @@ onMounted(async () => {
         <el-col :span="12"><el-form-item label="内网 IP"><el-input v-model="hostForm.inner_ip" /></el-form-item></el-col>
         <el-col :span="12"><el-form-item label="外网 IP"><el-input v-model="hostForm.outer_ip" /></el-form-item></el-col>
       </el-row>
-      <el-divider content-position="left">Docker 发布配置</el-divider>
-      <el-form-item label="网络模式">
-        <el-select v-model="hostForm.docker_network" clearable placeholder="继承任务环境配置" style="width: 100%">
-          <el-option label="bridge（默认）" value="bridge" />
-          <el-option label="host" value="host" />
-          <el-option label="none" value="none" />
-        </el-select>
-        <div class="form-hint">与任务环境配置冲突时，此配置优先</div>
-      </el-form-item>
-      <el-form-item label="环境变量">
-        <div style="width: 100%">
-          <div v-for="(item, i) in hostForm.docker_env" :key="i" style="display: flex; gap: 8px; margin-bottom: 4px">
-            <el-input v-model="item.key" placeholder="KEY" style="flex: 1" size="small" />
-            <el-input v-model="item.value" placeholder="value" style="flex: 2" size="small" />
-            <el-button size="small" @click="hostForm.docker_env.splice(i, 1)">×</el-button>
-          </div>
-          <el-button size="small" @click="hostForm.docker_env.push({ key: '', value: '' })">+ 添加</el-button>
-        </div>
-      </el-form-item>
-      <el-form-item label="数据卷">
-        <div style="width: 100%">
-          <div v-for="(item, i) in hostForm.docker_volumes" :key="i" style="display: flex; gap: 8px; margin-bottom: 4px">
-            <el-input v-model="item.source" placeholder="/host/path" style="flex: 1" size="small" />
-            <el-input v-model="item.target" placeholder="/container/path" style="flex: 1" size="small" />
-            <el-button size="small" @click="hostForm.docker_volumes.splice(i, 1)">×</el-button>
-          </div>
-          <el-button size="small" @click="hostForm.docker_volumes.push({ source: '', target: '' })">+ 添加</el-button>
-        </div>
-      </el-form-item>
-      <el-form-item label="端口映射">
-        <div style="width: 100%">
-          <div v-for="(_item, i) in hostForm.docker_ports" :key="i" style="display: flex; gap: 8px; margin-bottom: 4px">
-            <el-input v-model="hostForm.docker_ports[i]" placeholder="8080:80" style="flex: 1" size="small" />
-            <el-button size="small" @click="hostForm.docker_ports.splice(i, 1)">×</el-button>
-          </div>
-          <el-button size="small" @click="hostForm.docker_ports.push('')">+ 添加</el-button>
-        </div>
-      </el-form-item>
-      <el-form-item label="其他参数">
-        <el-input v-model="hostForm.docker_args" placeholder="--restart unless-stopped --memory 4g" />
-        <div class="form-hint">追加到 docker run 的额外参数，会覆盖而非继承任务环境配置的同项</div>
-      </el-form-item>
-      <el-form-item label="原始 JSON">
+      <el-divider content-position="left">高级配置</el-divider>
+      <el-form-item label="元数据 JSON">
         <el-input v-model="hostForm.meta_json" type="textarea" :rows="3" />
-        <div class="form-hint">所有元数据 JSON，保存时自动与上方 Docker 配置合并</div>
+        <div class="form-hint">所有元数据的 JSON 表示，会持久化到主机 meta 字段。Docker 发布配置也可在此通过 `docker` 键设置</div>
       </el-form-item>
     </el-form>
     <template #footer>
