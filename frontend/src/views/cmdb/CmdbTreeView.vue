@@ -778,7 +778,7 @@ onMounted(async () => {
         </el-select>
       </el-form-item>
       <el-form-item v-if="hostForm.host_type === 'internal'" label="跳板机" required>
-        <el-select v-model="hostForm.jump_host_id" placeholder="选择跳板机" style="width: 100%">
+        <el-select v-model="hostForm.jump_host_id" filterable placeholder="输入名称或 IP 搜索跳板机" style="width: 100%">
           <el-option v-for="j in jumpHosts" :key="j.id" :label="`${j.name} (${j.hostname})`" :value="j.id" />
         </el-select>
       </el-form-item>
