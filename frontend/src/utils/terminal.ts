@@ -17,7 +17,7 @@ export interface TerminalHost {
 /** WebSocket：HttpOnly Cookie 鉴权 + query csrf_token 双提交 */
 export function terminalWsUrl(hostId: number): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-  const base = `${proto}//${window.location.host}/api/v1/ws/ssh/${hostId}`
+  const base = `${proto}//${window.location.host}/api/v1/terminal/ws/${hostId}`
   return appendCsrfQuery(base)
 }
 
@@ -46,11 +46,23 @@ export class TerminalSession {
     this.fitTerminal()
   }
 
+  private isContainerVisible(): boolean {
+    const el = this.term.element?.parentElement
+    if (!el) return false
+    return el.clientWidth > 0 && el.clientHeight > 0
+  }
+
   fitTerminal() {
+    if (!this.isContainerVisible()) return false
     try {
       this.fitAddon.fit()
+      if (this.term.cols > 0 && this.term.rows > 0) {
+        this.term.refresh(0, this.term.rows - 1)
+      }
+      return true
     } catch {
-      /* container may be hidden */
+      /* container may be hidden during tab transition */
+      return false
     }
   }
 
@@ -92,20 +104,28 @@ export class TerminalSession {
     })
 
     this.term.onResize(({ cols, rows }) => {
+      if (!this.isContainerVisible()) return
       if (this.ws?.readyState === WebSocket.OPEN) {
         this.ws.send(JSON.stringify({ resize: [cols, rows] }))
       }
     })
 
-    this.resizeHandler = () => this.fitTerminal()
+    this.resizeHandler = () => {
+      if (this.isContainerVisible()) this.sendResize()
+    }
     window.addEventListener('resize', this.resizeHandler)
   }
 
   sendResize() {
-    this.fitTerminal()
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ resize: [this.term.cols, this.term.rows] }))
+    const apply = () => {
+      if (!this.fitTerminal()) return
+      if (this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ resize: [this.term.cols, this.term.rows] }))
+      }
     }
+    requestAnimationFrame(() => {
+      requestAnimationFrame(apply)
+    })
   }
 
   focus() {

@@ -28,7 +28,7 @@ PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("pipeline:approve", "审批发布", "projects", "审批需人工确认的发布"),
     PermissionDef("job:view", "查看批量作业", "ops", "浏览作业模板与执行记录"),
     PermissionDef("job:execute", "执行批量作业", "ops", "提交、运行批量脚本与定时作业"),
-    PermissionDef("job:manage", "管理模板市场", "system", "维护全局作业模板市场"),
+    PermissionDef("job:manage", "管理脚本库", "system", "维护全局 Shell 脚本库"),
     PermissionDef("terminal:connect", "连接 Web 终端", "cmdb", "打开 SSH 终端与 SFTP"),
     PermissionDef("security:view", "查看安全审计", "security", "浏览会话录像与审计数据"),
     PermissionDef("security:manage", "管理安全策略", "security", "维护危险命令拦截规则"),
@@ -43,8 +43,14 @@ PERMISSIONS: tuple[PermissionDef, ...] = (
     PermissionDef("ticket:view", "查看权限工单", "tickets", "浏览权限申请工单"),
     PermissionDef("ticket:submit", "提交权限工单", "tickets", "申请主机或应用访问权限"),
     PermissionDef("ticket:approve", "审批权限工单", "tickets", "审批通过后自动写入资产授权"),
+    PermissionDef("sql_ticket:view", "查看 SQL 工单", "tickets", "浏览 SQL 变更审批工单"),
+    PermissionDef("sql_ticket:submit", "提交 SQL 工单", "tickets", "提交 DML 变更申请"),
+    PermissionDef("sql_ticket:approve", "审批 SQL 工单", "tickets", "审批通过后平台代执行 SQL"),
     PermissionDef("audit:view", "查看审计日志", "system", "浏览操作审计日志"),
     PermissionDef("pipeline:k8s_deploy", "K8s 发布", "projects", "触发 K8s 环境部署与回滚"),
+    PermissionDef("database:view", "查看数据库", "database", "浏览数据库实例列表与详情"),
+    PermissionDef("database:manage", "管理数据库", "database", "创建、编辑与删除数据库实例"),
+    PermissionDef("database:query", "SQL 查询", "database", "在数据库实例上执行 SQL 查询"),
 )
 
 PERMISSION_NAV_GROUPS: list[dict] = [
@@ -55,6 +61,14 @@ PERMISSION_NAV_GROUPS: list[dict] = [
         "children": [
             {"title": "资产目录", "codes": ["cmdb:view", "cmdb:manage"]},
             {"title": "Web 终端", "codes": ["terminal:connect"]},
+        ],
+    },
+    {
+        "key": "database",
+        "title": "数据库管理",
+        "children": [
+            {"title": "数据库实例", "codes": ["database:view", "database:manage"]},
+            {"title": "SQL 控制台", "codes": ["database:query", "database:manage"]},
         ],
     },
     {
@@ -102,6 +116,7 @@ PERMISSION_NAV_GROUPS: list[dict] = [
         "title": "工单",
         "children": [
             {"title": "权限工单", "codes": ["ticket:view", "ticket:submit", "ticket:approve"]},
+            {"title": "SQL 工单", "codes": ["sql_ticket:view", "sql_ticket:submit", "sql_ticket:approve"]},
         ],
     },
     {
@@ -111,7 +126,7 @@ PERMISSION_NAV_GROUPS: list[dict] = [
             {"title": "用户管理", "codes": ["user:view", "user:manage"]},
             {"title": "角色权限", "codes": ["role:view", "role:manage"]},
             {"title": "全局配置", "codes": ["settings:view", "settings:manage"]},
-            {"title": "模板市场", "codes": ["job:manage"]},
+            {"title": "脚本库", "codes": ["job:manage"]},
             {"title": "资产授权", "codes": ["asset_grant:view", "asset_grant:manage"]},
             {"title": "审计日志", "codes": ["audit:view"]},
         ],

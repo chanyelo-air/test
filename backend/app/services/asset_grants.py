@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from app.models import App, AppEnv, AssetGrant, CmdbNode, GrantTargetType, Host, JobTemplate, Project
+from app.models import App, AppEnv, AssetGrant, CmdbNode, DatabaseInstance, GrantTargetType, Host, JobTemplate, Project
 
-# 资产授权仅定义资源范围内的操作；应用/脚本的查看与管理由角色权限（app:view 等）控制
+# 资产授权定义资源范围内的操作；具体能力仍由角色功能权限（database:view 等）控制
 ACTIONS_BY_TARGET: dict[str, list[dict[str, str]]] = {
     "host": [
         {"value": "ssh_login", "label": "SSH 登录", "desc": "Web 终端 / SFTP"},
@@ -18,15 +18,24 @@ ACTIONS_BY_TARGET: dict[str, list[dict[str, str]]] = {
     "job": [
         {"value": "access", "label": "资源范围", "desc": "允许访问该脚本（查看/执行由角色权限决定）"},
     ],
+    "database": [
+        {"value": "view", "label": "查看", "desc": "浏览实例、表结构与表数据"},
+        {"value": "query", "label": "只读查询", "desc": "执行 SELECT / SHOW 等只读 SQL"},
+        {"value": "edit", "label": "数据变更", "desc": "行级增删改与写 SQL"},
+        {"value": "manage", "label": "实例管理", "desc": "编辑/删除实例配置"},
+    ],
 }
 
 SCOPE_ACTION = "access"
 
 PROJECT_ACTION_ALIASES: dict[str, set[str]] = {
-    "access": {"access", "ssh_login", "execute_script", "view", "manage", "deploy", "execute"},
-    "manage": {"access", "manage", "ssh_login", "execute_script", "view", "deploy", "execute"},
+    "access": {"access", "ssh_login", "execute_script", "view", "query", "edit", "manage", "deploy", "execute"},
+    "manage": {"access", "manage", "ssh_login", "execute_script", "view", "query", "edit", "deploy", "execute"},
     "ssh_login": {"ssh_login"},
     "execute_script": {"execute_script"},
+    "view": {"view"},
+    "query": {"query", "view"},
+    "edit": {"edit", "query", "view"},
 }
 
 
@@ -45,12 +54,22 @@ def normalize_allow_actions(target_type: str, allow_actions: list[str]) -> list[
     return allow_actions
 
 
+def _validate_actions_for_target(target_type: str, actions: list[str]) -> None:
+    allowed = {a["value"] for a in ACTIONS_BY_TARGET.get(target_type, [])}
+    if not actions:
+        raise ValueError("请至少选择一项操作")
+    invalid = [a for a in actions if a not in allowed]
+    if invalid:
+        raise ValueError(f"不支持的操作: {', '.join(invalid)}")
+
+
 def _resolve_target_ids(
     target_type: str,
     *,
     target_host_ids: list[int] | None,
     target_app_ids: list[int] | None,
     target_job_ids: list[int] | None,
+    target_database_ids: list[int] | None = None,
 ) -> list[int]:
     if target_type == GrantTargetType.HOST.value:
         ids = list(dict.fromkeys(target_host_ids or []))
@@ -67,7 +86,12 @@ def _resolve_target_ids(
         if not ids:
             raise ValueError("请至少选择一个脚本")
         return ids
-    raise ValueError("仅支持主机、应用、脚本授权")
+    if target_type == GrantTargetType.DATABASE.value:
+        ids = list(dict.fromkeys(target_database_ids or []))
+        if not ids:
+            raise ValueError("请至少选择一个数据库实例")
+        return ids
+    raise ValueError("仅支持主机、应用、脚本、数据库授权")
 
 
 def validate_batch_grant_payload(
@@ -76,6 +100,7 @@ def validate_batch_grant_payload(
     target_host_ids: list[int] | None,
     target_app_ids: list[int] | None,
     target_job_ids: list[int] | None,
+    target_database_ids: list[int] | None = None,
     allow_actions: list[str],
 ) -> list[int]:
     target_ids = _resolve_target_ids(
@@ -83,15 +108,13 @@ def validate_batch_grant_payload(
         target_host_ids=target_host_ids,
         target_app_ids=target_app_ids,
         target_job_ids=target_job_ids,
+        target_database_ids=target_database_ids,
     )
     actions = normalize_allow_actions(target_type, allow_actions)
-    allowed = {a["value"] for a in ACTIONS_BY_TARGET.get(target_type, [])}
     if target_type == GrantTargetType.HOST.value:
-        if not actions:
-            raise ValueError("请至少选择一项主机操作")
-        invalid = [a for a in actions if a not in allowed]
-        if invalid:
-            raise ValueError(f"不支持的操作: {', '.join(invalid)}")
+        _validate_actions_for_target(target_type, actions)
+    elif target_type == GrantTargetType.DATABASE.value:
+        _validate_actions_for_target(target_type, actions)
     return target_ids
 
 
@@ -103,23 +126,28 @@ def validate_grant_payload(
     target_host_id: int | None,
     target_app_id: int | None,
     target_job_id: int | None,
+    target_database_id: int | None = None,
     allow_actions: list[str],
 ) -> None:
     """兼容单条创建（内部转批量校验）。"""
     host_ids = [target_host_id] if target_host_id else None
     app_ids = [target_app_id] if target_app_id else None
     job_ids = [target_job_id] if target_job_id else None
+    database_ids = [target_database_id] if target_database_id else None
     if target_type == GrantTargetType.HOST.value and not host_ids:
         raise ValueError("请选择主机")
     if target_type == GrantTargetType.APP.value and not app_ids:
         raise ValueError("请选择应用")
     if target_type == GrantTargetType.JOB.value and not job_ids:
         raise ValueError("请选择脚本")
+    if target_type == GrantTargetType.DATABASE.value and not database_ids:
+        raise ValueError("请选择数据库实例")
     validate_batch_grant_payload(
         target_type,
         target_host_ids=host_ids,
         target_app_ids=app_ids,
         target_job_ids=job_ids,
+        target_database_ids=database_ids,
         allow_actions=allow_actions,
     )
 
@@ -132,25 +160,26 @@ def create_grants_multi(
     target_host_ids: list[int] | None = None,
     target_app_ids: list[int] | None = None,
     target_job_ids: list[int] | None = None,
-    allow_actions: list[str],
+    target_database_ids: list[int] | None = None,
+    allow_actions: list[str] | None = None,
+    database_allow_actions: list[str] | None = None,
 ) -> list[AssetGrant]:
-    """一次提交可同时授权多个应用、主机、脚本。"""
+    """一次提交可同时授权多个应用、主机、脚本、数据库。"""
     from app.models import GranteeType
 
     host_ids = list(dict.fromkeys(target_host_ids or []))
     app_ids = list(dict.fromkeys(target_app_ids or []))
     job_ids = list(dict.fromkeys(target_job_ids or []))
-    if not host_ids and not app_ids and not job_ids:
-        raise ValueError("请至少选择一个应用、主机或脚本")
+    database_ids = list(dict.fromkeys(target_database_ids or []))
+    if not host_ids and not app_ids and not job_ids and not database_ids:
+        raise ValueError("请至少选择一个应用、主机、脚本或数据库")
+    host_actions = list(allow_actions or [])
+    db_actions = list(database_allow_actions or [])
     if host_ids:
-        allowed = {a["value"] for a in ACTIONS_BY_TARGET["host"]}
-        if not allow_actions:
-            raise ValueError("已选择主机，请至少选择一项主机操作")
-        invalid = [a for a in allow_actions if a not in allowed]
-        if invalid:
-            raise ValueError(f"不支持的操作: {', '.join(invalid)}")
+        _validate_actions_for_target(GrantTargetType.HOST.value, host_actions)
+    if database_ids:
+        _validate_actions_for_target(GrantTargetType.DATABASE.value, db_actions)
 
-    host_actions = allow_actions if host_ids else []
     gt = GranteeType(grantee_type)
     created: list[AssetGrant] = []
     for target_id in host_ids:
@@ -183,6 +212,16 @@ def create_grants_multi(
         )
         db.add(grant)
         created.append(grant)
+    for target_id in database_ids:
+        grant = AssetGrant(
+            grantee_type=gt,
+            grantee_id=grantee_id,
+            target_type=GrantTargetType.DATABASE,
+            target_database_id=target_id,
+            allow_actions=db_actions,
+        )
+        db.add(grant)
+        created.append(grant)
     db.commit()
     for grant in created:
         db.refresh(grant)
@@ -198,6 +237,7 @@ def create_grants_batch(
     target_host_ids: list[int] | None = None,
     target_app_ids: list[int] | None = None,
     target_job_ids: list[int] | None = None,
+    target_database_ids: list[int] | None = None,
     allow_actions: list[str],
 ) -> list[AssetGrant]:
     from app.models import GranteeType
@@ -207,6 +247,7 @@ def create_grants_batch(
         target_host_ids=target_host_ids,
         target_app_ids=target_app_ids,
         target_job_ids=target_job_ids,
+        target_database_ids=target_database_ids,
         allow_actions=allow_actions,
     )
     actions = normalize_allow_actions(target_type, allow_actions)
@@ -219,6 +260,7 @@ def create_grants_batch(
             target_host_id=target_id if target_type == GrantTargetType.HOST.value else None,
             target_app_id=target_id if target_type == GrantTargetType.APP.value else None,
             target_job_id=target_id if target_type == GrantTargetType.JOB.value else None,
+            target_database_id=target_id if target_type == GrantTargetType.DATABASE.value else None,
             allow_actions=actions,
         )
         db.add(grant)
@@ -251,6 +293,7 @@ def enrich_grant(db: Session, grant: AssetGrant) -> dict:
         "target_host_id": grant.target_host_id,
         "target_app_id": grant.target_app_id,
         "target_job_id": grant.target_job_id,
+        "target_database_id": grant.target_database_id,
         "allow_actions": grant.allow_actions or [],
         "target_label": "",
         "project_id": None,
@@ -304,6 +347,16 @@ def enrich_grant(db: Session, grant: AssetGrant) -> dict:
         else:
             data["target_label"] = f"脚本 #{grant.target_job_id}"
         data["allow_actions"] = []
+    elif grant.target_type == GrantTargetType.DATABASE and grant.target_database_id:
+        db_inst = db.query(DatabaseInstance).filter(DatabaseInstance.id == grant.target_database_id).first()
+        data["project_id"] = db_inst.project_id if db_inst else None
+        if db_inst and db_inst.project_id:
+            project = db.query(Project).filter(Project.id == db_inst.project_id).first()
+            data["project_name"] = project.name if project else None
+        if db_inst:
+            data["target_label"] = f"数据库 · {db_inst.name} ({db_inst.db_type})"
+        else:
+            data["target_label"] = f"数据库 #{grant.target_database_id}"
     return data
 
 
@@ -322,6 +375,9 @@ def resolve_grant_project_id(db: Session, grant: AssetGrant) -> int | None:
     if grant.target_type == GrantTargetType.JOB and grant.target_job_id:
         job = db.query(JobTemplate).filter(JobTemplate.id == grant.target_job_id).first()
         return job.project_id if job else None
+    if grant.target_type == GrantTargetType.DATABASE and grant.target_database_id:
+        db_inst = db.query(DatabaseInstance).filter(DatabaseInstance.id == grant.target_database_id).first()
+        return db_inst.project_id if db_inst else None
     return None
 
 
@@ -332,6 +388,12 @@ def list_grant_resources(db: Session, project_id: int) -> dict:
     hosts = db.query(Host).filter(Host.project_id == project_id).order_by(Host.name).all()
     apps = db.query(App).filter(App.project_id == project_id).order_by(App.name).all()
     jobs = db.query(JobTemplate).filter(JobTemplate.project_id == project_id).order_by(JobTemplate.name).all()
+    databases = (
+        db.query(DatabaseInstance)
+        .filter(DatabaseInstance.project_id == project_id)
+        .order_by(DatabaseInstance.name)
+        .all()
+    )
     app_items = []
     for app in apps:
         envs = db.query(AppEnv).filter(AppEnv.app_id == app.id).all()
@@ -362,6 +424,16 @@ def list_grant_resources(db: Session, project_id: int) -> dict:
                 "script_preview": _script_preview(j.script, 120),
             }
             for j in jobs
+        ],
+        "databases": [
+            {
+                "id": d.id,
+                "name": d.name,
+                "db_type": d.db_type,
+                "host": d.host,
+                "port": d.port,
+            }
+            for d in databases
         ],
     }
 

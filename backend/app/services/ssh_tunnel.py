@@ -54,8 +54,16 @@ def _resolve_pkey(info: SSHConnectionInfo) -> paramiko.PKey | None:
     return load_private_key(info.private_key, info.private_key_passphrase)
 
 
-def open_ssh_client(db, host: Host) -> tuple[paramiko.SSHClient, paramiko.SSHClient | None]:
+def open_ssh_client(
+    db,
+    host: Host,
+    *,
+    connect_timeout: float = 20.0,
+) -> tuple[paramiko.SSHClient, paramiko.SSHClient | None]:
     """返回 (ssh_client, jump_client)。jump_client 必须保持引用直到会话结束。"""
+    timeout = max(1.0, min(float(connect_timeout), 60.0))
+    banner_timeout = timeout
+    auth_timeout = timeout
     info = _load_host_ssh(db, host)
     if not info.private_key and not info.password:
         raise ValueError("主机未配置 SSH 凭证，请先在密钥中心绑定")
@@ -80,9 +88,9 @@ def open_ssh_client(db, host: Host) -> tuple[paramiko.SSHClient, paramiko.SSHCli
             username=jump_info.username,
             pkey=jump_pkey,
             password=jump_info.password,
-            timeout=20,
-            banner_timeout=20,
-            auth_timeout=20,
+            timeout=timeout,
+            banner_timeout=banner_timeout,
+            auth_timeout=auth_timeout,
         )
         transport = jump_client.get_transport()
         if not transport:
@@ -101,9 +109,9 @@ def open_ssh_client(db, host: Host) -> tuple[paramiko.SSHClient, paramiko.SSHCli
         pkey=pkey,
         password=info.password,
         sock=sock,
-        timeout=20,
-        banner_timeout=20,
-        auth_timeout=20,
+        timeout=timeout,
+        banner_timeout=banner_timeout,
+        auth_timeout=auth_timeout,
     )
     return client, jump_client
 

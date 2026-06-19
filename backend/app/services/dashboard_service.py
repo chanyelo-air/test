@@ -2,7 +2,21 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.orm import Session
 
-from app.models import App, Credential, Host, JobRun, PipelineRun, Project, ProjectMember, User
+from app.models import (
+    AccessRequest,
+    AccessRequestStatus,
+    App,
+    AppEnv,
+    Credential,
+    Host,
+    JobRun,
+    PipelineRun,
+    Project,
+    ProjectMember,
+    SqlChangeRequest,
+    SqlChangeRequestStatus,
+    User,
+)
 from app.services.auth_engine import auth_engine
 from app.services.auth_service import get_user_permissions
 from app.services.job_service import get_executable_hosts
@@ -47,6 +61,85 @@ def _host_health_stats(hosts: list[Host]) -> dict:
 
 def _accessible_host_count(db: Session, user: User, current_project_id: int | None = None) -> int:
     return len(_accessible_hosts(db, user, current_project_id))
+
+
+def _has_perm(perms: set[str], code: str) -> bool:
+    return "*" in perms or code in perms
+
+
+def _pipeline_run_rows(db: Session, runs: list[PipelineRun]) -> list[dict]:
+    rows: list[dict] = []
+    for run in runs:
+        app = db.query(App).filter(App.id == run.app_id).first()
+        env = db.query(AppEnv).filter(AppEnv.id == run.app_env_id).first()
+        rows.append(
+            {
+                "id": run.id,
+                "project_id": run.project_id,
+                "app_name": app.name if app else None,
+                "env_name": env.env_name if env else None,
+                "image_tag": run.image_tag,
+                "status": run.status,
+                "created_at": run.created_at,
+            }
+        )
+    return rows
+
+
+def _build_dashboard_todos(
+    db: Session,
+    perms: set[str],
+    project_ids: list[int] | None,
+    pipeline_q,
+) -> list[dict]:
+    todos: list[dict] = []
+
+    if _has_perm(perms, "pipeline:approve"):
+        pending_approval = pipeline_q.filter(PipelineRun.status == "pending_approval").count()
+        if pending_approval:
+            todos.append(
+                {
+                    "key": "pipeline_pending_approval",
+                    "title": "待审批发布",
+                    "count": pending_approval,
+                    "path": "/projects/pipeline?filter=pending_approval",
+                    "severity": "warning",
+                }
+            )
+
+    if _has_perm(perms, "sql_ticket:approve"):
+        sql_q = db.query(SqlChangeRequest).filter(SqlChangeRequest.status == SqlChangeRequestStatus.PENDING)
+        if project_ids is not None:
+            sql_q = sql_q.filter(SqlChangeRequest.project_id.in_(project_ids)) if project_ids else sql_q.filter(False)
+        sql_pending = sql_q.count()
+        if sql_pending:
+            todos.append(
+                {
+                    "key": "sql_ticket_pending",
+                    "title": "待审 SQL 工单",
+                    "count": sql_pending,
+                    "path": "/tickets/sql-requests",
+                    "severity": "warning",
+                }
+            )
+
+    if _has_perm(perms, "ticket:approve"):
+        access_q = db.query(AccessRequest).filter(AccessRequest.status == AccessRequestStatus.PENDING)
+        if project_ids is not None:
+            access_q = access_q.filter(AccessRequest.project_id.in_(project_ids)) if project_ids else access_q.filter(False)
+        access_pending = access_q.count()
+        if access_pending:
+            todos.append(
+                {
+                    "key": "access_request_pending",
+                    "title": "待审权限工单",
+                    "count": access_pending,
+                    "path": "/tickets/access-requests",
+                    "severity": "warning",
+                }
+            )
+
+    return todos
 
 
 def get_dashboard_stats(db: Session, user: User, current_project_id: int | None = None) -> dict:
@@ -107,25 +200,22 @@ def get_dashboard_stats(db: Session, user: User, current_project_id: int | None 
         PipelineRun.status == "success", PipelineRun.created_at >= since_7d
     ).count()
 
-    recent_pipeline = []
-    if user.is_superuser or "pipeline:view" in perms or "*" in perms:
-        runs = pipeline_q.order_by(PipelineRun.id.desc()).limit(8).all()
-        from app.models import AppEnv
+    can_view_pipeline = user.is_superuser or _has_perm(perms, "pipeline:view")
 
-        for run in runs:
-            app = db.query(App).filter(App.id == run.app_id).first()
-            env = db.query(AppEnv).filter(AppEnv.id == run.app_env_id).first()
-            recent_pipeline.append(
-                {
-                    "id": run.id,
-                    "project_id": run.project_id,
-                    "app_name": app.name if app else None,
-                    "env_name": env.env_name if env else None,
-                    "image_tag": run.image_tag,
-                    "status": run.status,
-                    "created_at": run.created_at,
-                }
-            )
+    recent_pipeline = []
+    failed_pipeline = []
+    if can_view_pipeline:
+        recent_runs = pipeline_q.order_by(PipelineRun.id.desc()).limit(8).all()
+        recent_pipeline = _pipeline_run_rows(db, recent_runs)
+        failed_runs = (
+            pipeline_q.filter(PipelineRun.status == "failed", PipelineRun.created_at >= since_7d)
+            .order_by(PipelineRun.id.desc())
+            .limit(5)
+            .all()
+        )
+        failed_pipeline = _pipeline_run_rows(db, failed_runs)
+
+    todos = _build_dashboard_todos(db, perms, project_ids, pipeline_q)
 
     job_failed_7d = 0
     job_success_7d = 0
@@ -162,4 +252,6 @@ def get_dashboard_stats(db: Session, user: User, current_project_id: int | None 
         "job_success_7d": job_success_7d,
         "recent_pipeline_runs": recent_pipeline,
         "recent_job_runs": recent_jobs,
+        "todos": todos,
+        "failed_pipeline_runs": failed_pipeline,
     }

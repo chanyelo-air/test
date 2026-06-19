@@ -78,6 +78,7 @@ def list_audit_logs(
     user_id: int | None = None,
     host_id: int | None = None,
     keyword: str | None = None,
+    sql_ticket_id: int | None = None,
     start_time: datetime | None = None,
     end_time: datetime | None = None,
     page: int = Query(default=1, ge=1),
@@ -95,6 +96,9 @@ def list_audit_logs(
         query = query.filter(AuditLog.user_id == user_id)
     if host_id:
         query = query.filter(AuditLog.host_id == host_id)
+    if sql_ticket_id:
+        needle = f'"sql_ticket_id": {sql_ticket_id}'
+        query = query.filter(cast(AuditLog.detail, String).like(f"%{needle}%", escape="\\"))
     if start_time:
         query = query.filter(AuditLog.created_at >= start_time)
     if end_time:

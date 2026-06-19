@@ -52,8 +52,11 @@ def probe_host_once(db: Session, host: Host, *, method: str = "ssh", timeout: fl
     if use_ssh:
         client = None
         jump = None
+        ssh_timeout = max(1.0, min(float(timeout), 30.0))
+        if host.host_type == HostType.INTERNAL and host.jump_host_id:
+            ssh_timeout = max(1.0, ssh_timeout / 2)
         try:
-            client, jump = open_ssh_client(db, host)
+            client, jump = open_ssh_client(db, host, connect_timeout=ssh_timeout)
             return True, "ssh", ""
         except Exception as exc:
             return False, "ssh", str(exc)

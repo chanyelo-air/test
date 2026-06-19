@@ -1,14 +1,27 @@
 import json
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
+from sqlalchemy import exists, or_
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_project_id, get_current_user
 from app.core.crypto import decrypt_secret, encrypt_secret
 from app.core.database import get_db
 from app.middleware.permissions import require_any_permission, require_permission
-from app.models import AppEnv, CmdbNode, Credential, CredentialType, Host, HostType, Project, User
+from app.models import (
+    AppEnv,
+    CloudSyncRule,
+    CmdbNode,
+    Credential,
+    CredentialType,
+    DatabaseInstance,
+    Host,
+    HostType,
+    Project,
+    User,
+)
 from app.schemas import (
     CmdbImportResult,
     CmdbNodeCreate,
@@ -16,6 +29,7 @@ from app.schemas import (
     CmdbNodeOut,
     CmdbNodeUpdate,
     CredentialCreate,
+    CredentialListOut,
     CredentialOut,
     CredentialUpdate,
     CredentialValidate,
@@ -483,18 +497,75 @@ def delete_host(
     return MessageOut(message="删除成功")
 
 
-@router.get("/credentials", response_model=list[CredentialOut])
+@router.get("/credentials", response_model=CredentialListOut)
 def list_credentials(
+    keyword: str | None = Query(None, description="名称 / 用户名 / AccessKey 模糊搜索"),
+    cred_type: list[str] | None = Query(None, description="凭证类型，可重复指定"),
+    cloud_provider: str | None = Query(None, description="云厂商：aliyun / tencent"),
+    start_time: datetime | None = Query(None),
+    end_time: datetime | None = Query(None),
+    bound: str | None = Query(None, description="绑定状态：bound / unbound"),
+    exclude_git: bool = Query(True, description="是否排除 Git 凭证"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=500),
     db: Session = Depends(get_db),
     project_id: int = Depends(get_current_project_id),
     _: object = Depends(require_permission("credential:view")),
 ):
-    return (
-        db.query(Credential)
-        .filter(Credential.project_id == project_id)
-        .order_by(Credential.id.desc())
+    q = db.query(Credential).filter(Credential.project_id == project_id)
+    if exclude_git:
+        q = q.filter(Credential.cred_type != CredentialType.GIT_HTTP)
+    if keyword and keyword.strip():
+        kw = f"%{keyword.strip()}%"
+        q = q.filter(or_(Credential.name.ilike(kw), Credential.username.ilike(kw)))
+    if cred_type:
+        parsed: list[CredentialType] = []
+        for raw in cred_type:
+            try:
+                parsed.append(CredentialType(raw))
+            except ValueError:
+                continue
+        if parsed:
+            q = q.filter(Credential.cred_type.in_(parsed))
+    if cloud_provider and cloud_provider.strip():
+        q = q.filter(
+            Credential.cred_type == CredentialType.CLOUD_AKSK,
+            Credential.description == cloud_provider.strip(),
+        )
+    if start_time is not None:
+        q = q.filter(Credential.created_at >= start_time)
+    if end_time is not None:
+        q = q.filter(Credential.created_at <= end_time)
+    if bound == "bound":
+        host_used = exists().where(Host.credential_id == Credential.id, Host.project_id == project_id)
+        db_used = exists().where(
+            DatabaseInstance.credential_id == Credential.id,
+            DatabaseInstance.project_id == project_id,
+        )
+        sync_used = exists().where(
+            CloudSyncRule.credential_id == Credential.id,
+            CloudSyncRule.project_id == project_id,
+        )
+        q = q.filter(or_(host_used, db_used, sync_used))
+    elif bound == "unbound":
+        host_used = exists().where(Host.credential_id == Credential.id, Host.project_id == project_id)
+        db_used = exists().where(
+            DatabaseInstance.credential_id == Credential.id,
+            DatabaseInstance.project_id == project_id,
+        )
+        sync_used = exists().where(
+            CloudSyncRule.credential_id == Credential.id,
+            CloudSyncRule.project_id == project_id,
+        )
+        q = q.filter(~host_used, ~db_used, ~sync_used)
+    total = q.count()
+    items = (
+        q.order_by(Credential.id.desc())
+        .offset((page - 1) * page_size)
+        .limit(page_size)
         .all()
     )
+    return CredentialListOut(items=items, total=total)
 
 
 def _validate_credential_secret(cred_type: CredentialType, secret: str, passphrase: str | None, provider: str | None = None) -> str:
@@ -520,6 +591,16 @@ def _validate_credential_secret(cred_type: CredentialType, secret: str, passphra
     if cred_type == CredentialType.KUBECONFIG:
         if not secret.strip():
             raise HTTPException(status_code=400, detail="Kubeconfig 内容不能为空")
+        return secret
+    if cred_type in {
+        CredentialType.DATABASE,
+        CredentialType.MYSQL,
+        CredentialType.POSTGRESQL,
+        CredentialType.REDIS,
+        CredentialType.MONGODB,
+    }:
+        if not secret.strip():
+            raise HTTPException(status_code=400, detail="数据库密码不能为空")
         return secret
     return secret
 

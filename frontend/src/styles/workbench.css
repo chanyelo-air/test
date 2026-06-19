@@ -1,0 +1,136 @@
+/* SQL / 数据库工作台 token（DatabaseConsole、TableDataPanel）— 绿黑终端风 */
+:root,
+[data-theme='light'] {
+  --wb-page-bg: transparent;
+  --wb-surface: rgba(255, 255, 255, 0.92);
+  --wb-surface-muted: rgba(248, 250, 249, 0.85);
+  --wb-surface-tab: rgba(5, 150, 105, 0.08);
+  --wb-surface-tab-inactive: rgba(15, 23, 42, 0.04);
+  --wb-border: rgba(15, 23, 42, 0.12);
+  --wb-border-subtle: rgba(15, 23, 42, 0.06);
+  --wb-text: #0f172a;
+  --wb-text-secondary: #374151;
+  --wb-text-muted: #6b7280;
+  --wb-text-hint: #9ca3af;
+  --wb-accent: #059669;
+  --wb-accent-light: #10b981;
+  --wb-hover: rgba(5, 150, 105, 0.08);
+  --wb-hover-strong: rgba(5, 150, 105, 0.14);
+  --wb-resizer: rgba(5, 150, 105, 0.2);
+  --wb-green-glow: rgba(5, 150, 105, 0.16);
+  --wb-green-dim: rgba(5, 150, 105, 0.1);
+  --wb-terminal-chrome: #1e293b;
+  --wb-editor-bg: #ffffff;
+  --wb-editor-gutter: #f4f4f5;
+  --wb-editor-selection: rgba(5, 150, 105, 0.16);
+  --wb-editor-selection-strong: rgba(5, 150, 105, 0.28);
+  --wb-grid-header: rgba(5, 150, 105, 0.06);
+  --wb-grid-header-hover: rgba(5, 150, 105, 0.1);
+  --wb-grid-border: rgba(15, 23, 42, 0.12);
+  --wb-grid-row-border: rgba(15, 23, 42, 0.06);
+  --wb-grid-row-hover: rgba(5, 150, 105, 0.05);
+  --wb-error-bg: #fef2f2;
+  --wb-cmd-code-bg: rgba(15, 23, 42, 0.04);
+  --wb-editor-fg: #0f172a;
+  --wb-tree-hover: rgba(5, 150, 105, 0.08);
+  --wb-tree-current: rgba(5, 150, 105, 0.14);
+  --wb-grid-cell: #0f172a;
+  --wb-pager-bg: #f4f4f5;
+  --wb-pager-active: #059669;
+  --wb-sql-keyword: #047857;
+  --wb-sql-string: #065f46;
+  --wb-sql-number: #b45309;
+  --wb-sql-comment: #6b7280;
+  --wb-sql-operator: #374151;
+  --wb-sql-punctuation: #374151;
+  --wb-sql-name: #0f172a;
+  --wb-sql-type: #059669;
+}
+
+[data-theme='dark'] {
+  --wb-page-bg: transparent;
+  --wb-surface: #0d1117;
+  --wb-surface-muted: #111827;
+  --wb-surface-tab: rgba(34, 197, 94, 0.12);
+  --wb-surface-tab-inactive: rgba(15, 23, 42, 0.5);
+  --wb-border: rgba(34, 197, 94, 0.2);
+  --wb-border-subtle: rgba(34, 197, 94, 0.1);
+  --wb-text: #d1fae5;
+  --wb-text-secondary: #a7f3d0;
+  --wb-text-muted: #6ee7b7;
+  --wb-text-hint: #34d399;
+  --wb-accent: #22c55e;
+  --wb-accent-light: #4ade80;
+  --wb-hover: rgba(34, 197, 94, 0.12);
+  --wb-hover-strong: rgba(34, 197, 94, 0.2);
+  --wb-tree-hover: rgba(34, 197, 94, 0.14);
+  --wb-tree-current: rgba(5, 150, 105, 0.28);
+  --wb-resizer: rgba(34, 197, 94, 0.35);
+  --wb-green-glow: rgba(34, 197, 94, 0.2);
+  --wb-green-dim: rgba(34, 197, 94, 0.12);
+  --wb-terminal-chrome: #0f172a;
+  --wb-editor-bg: #0a0a0a;
+  --wb-editor-gutter: #111827;
+  --wb-editor-fg: #4ade80;
+  --wb-editor-selection: rgba(34, 197, 94, 0.22);
+  --wb-editor-selection-strong: rgba(34, 197, 94, 0.36);
+  --wb-grid-header: #111827;
+  --wb-grid-header-hover: #1a2332;
+  --wb-grid-border: rgba(34, 197, 94, 0.18);
+  --wb-grid-row-border: rgba(34, 197, 94, 0.08);
+  --wb-grid-row-hover: rgba(34, 197, 94, 0.08);
+  --wb-grid-cell: #d1fae5;
+  --wb-error-bg: rgba(127, 29, 29, 0.35);
+  --wb-cmd-code-bg: rgba(17, 24, 39, 0.8);
+  --wb-pager-bg: #111827;
+  --wb-pager-active: #22c55e;
+  --wb-sql-keyword: #34d399;
+  --wb-sql-string: #6ee7b7;
+  --wb-sql-number: #fbbf24;
+  --wb-sql-comment: #64748b;
+  --wb-sql-operator: #94a3b8;
+  --wb-sql-punctuation: #94a3b8;
+  --wb-sql-name: #e2e8f0;
+  --wb-sql-type: #22c55e;
+}
+
+/* 液态玻璃工具类（装饰层，不用于大段正文） */
+.op-liquid-glass {
+  border: 1px solid var(--op-border);
+  background: var(--op-surface-solid);
+  box-shadow: var(--op-shadow-soft);
+}
+
+.op-liquid-glass::before {
+  display: none;
+}
+
+.op-liquid-glass > * {
+  position: relative;
+  z-index: 1;
+}
+
+[data-theme='dark'] .op-liquid-glass {
+  border-color: rgba(34, 197, 94, 0.15);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 40px rgba(0, 0, 0, 0.45);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .op-liquid-glass {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    background: var(--op-surface);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .op-bg-blob,
+  .login-blob,
+  .login-mesh,
+  .op-ambient-blob,
+  .op-ambient-grid {
+    animation: none !important;
+  }
+}

@@ -62,6 +62,12 @@ def run_pipeline_task(self, run_id: int) -> dict:
                 pass
 
         notify_pipeline_result(run_id)
+
+        run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
+        if run and run.status in _TERMINAL_STATUSES:
+            from app.services.pipeline_queue_service import dispatch_next_queued_run
+
+            dispatch_next_queued_run(db, run.project_id, run.app_id)
         return result
     finally:
         db.close()

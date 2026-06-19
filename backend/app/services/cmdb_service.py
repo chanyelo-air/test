@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 from io import BytesIO
 from typing import Any
 
@@ -27,6 +29,58 @@ def _norm_ip(value: str | None) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def normalize_exclude_patterns(raw: list[str] | str | None) -> list[str]:
+    if raw is None:
+        return []
+    parts: list[str]
+    if isinstance(raw, str):
+        parts = re.split(r"[\n,;]+", raw)
+    else:
+        parts = list(raw)
+    seen: set[str] = set()
+    patterns: list[str] = []
+    for part in parts:
+        text = str(part).strip()
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        patterns.append(text[:128])
+        if len(patterns) >= 100:
+            break
+    return patterns
+
+
+def _pattern_matches(value: str | None, patterns: list[str]) -> bool:
+    if not value or not patterns:
+        return False
+    text = str(value).strip()
+    for pattern in patterns:
+        if not pattern:
+            continue
+        if "*" in pattern or "?" in pattern:
+            if fnmatchcase(text, pattern):
+                return True
+        elif text == pattern or pattern in text:
+            return True
+    return False
+
+
+def should_exclude_cloud_instance(
+    item: dict[str, Any],
+    *,
+    exclude_name_patterns: list[str] | None = None,
+    exclude_ip_patterns: list[str] | None = None,
+) -> bool:
+    name_patterns = normalize_exclude_patterns(exclude_name_patterns)
+    ip_patterns = normalize_exclude_patterns(exclude_ip_patterns)
+    if _pattern_matches(item.get("name"), name_patterns):
+        return True
+    for ip in (item.get("hostname"), item.get("inner_ip"), item.get("outer_ip")):
+        if _pattern_matches(ip, ip_patterns):
+            return True
+    return False
 
 
 def host_ip_values(hostname: str | None, inner_ip: str | None, outer_ip: str | None) -> set[str]:
@@ -347,6 +401,9 @@ def sync_cloud_hosts(
     credential_id: int,
     region: str,
     node_id: int,
+    *,
+    exclude_name_patterns: list[str] | None = None,
+    exclude_ip_patterns: list[str] | None = None,
 ) -> dict[str, Any]:
     node = db.query(CmdbNode).filter(CmdbNode.id == node_id).first()
     if not node:
@@ -365,9 +422,18 @@ def sync_cloud_hosts(
     else:
         raise CmdbServiceError(f"不支持的云厂商: {provider}")
 
-    created = updated = 0
+    created = updated = skipped = 0
     errors: list[str] = []
+    name_filters = normalize_exclude_patterns(exclude_name_patterns)
+    ip_filters = normalize_exclude_patterns(exclude_ip_patterns)
     for item in instances:
+        if should_exclude_cloud_instance(
+            item,
+            exclude_name_patterns=name_filters,
+            exclude_ip_patterns=ip_filters,
+        ):
+            skipped += 1
+            continue
         try:
             action = _upsert_cloud_instance(db, node_id, item)
             if action == "created":
@@ -382,6 +448,7 @@ def sync_cloud_hosts(
     return {
         "created": created,
         "updated": updated,
+        "skipped": skipped,
         "total_fetched": len(instances),
         "errors": errors,
     }
@@ -402,12 +469,17 @@ def execute_cloud_sync_rule(db: Session, rule) -> dict[str, Any]:
             rule.credential_id,
             rule.region,
             rule.node_id,
+            exclude_name_patterns=rule.exclude_name_patterns,
+            exclude_ip_patterns=rule.exclude_ip_patterns,
         )
         err_count = len(result.get("errors") or [])
+        skipped = int(result.get("skipped") or 0)
         msg = (
             f"新增 {result['created']}，更新 {result['updated']}，"
             f"共拉取 {result['total_fetched']}"
         )
+        if skipped:
+            msg += f"，排除 {skipped}"
         if err_count:
             msg += f"，{err_count} 条跳过/失败"
         rule.last_sync_at = datetime.now(timezone.utc)

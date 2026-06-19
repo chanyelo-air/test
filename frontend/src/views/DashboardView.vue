@@ -27,10 +27,10 @@ const refreshing = ref(false)
 const stats = ref<DashboardStats | null>(null)
 
 const statCards = [
-  { key: 'project_count', title: '项目', sub: '活跃项目', icon: FolderOpened, color: '#2563eb', bg: 'var(--el-color-primary-light-9)', path: '/system/settings?tab=projects' },
-  { key: 'host_count', title: 'CMDB 主机', sub: '可访问主机', icon: Monitor, color: '#059669', bg: 'var(--el-color-success-light-9)', path: '/cmdb/tree' },
-  { key: 'app_count', title: '应用', sub: '项目内应用', icon: Grid, color: '#7c3aed', bg: 'var(--el-color-primary-light-9)', path: '/projects/apps' },
-  { key: 'credential_count', title: '凭证', sub: 'SSH 凭证数', icon: Key, color: '#d97706', bg: 'var(--el-color-warning-light-9)', path: '/cmdb/credentials' },
+  { key: 'project_count', title: '项目', sub: '活跃项目', icon: FolderOpened, color: '#2563eb', bg: '#eff6ff', path: '/system/settings?tab=projects' },
+  { key: 'host_count', title: 'CMDB 主机', sub: '可访问主机', icon: Monitor, color: '#047857', bg: '#ecfdf5', path: '/cmdb/tree' },
+  { key: 'app_count', title: '应用', sub: '项目内应用', icon: Grid, color: '#475569', bg: '#f1f5f9', path: '/projects/apps' },
+  { key: 'credential_count', title: '凭证', sub: 'SSH 凭证数', icon: Key, color: '#b45309', bg: '#fffbeb', path: '/cmdb/credentials' },
 ] as const
 
 async function load() {
@@ -66,8 +66,17 @@ onMounted(load)
 
 <template>
   <div class="dashboard">
-    <div class="dashboard-header">
-      <el-button circle :loading="refreshing" @click="refresh" :icon="Refresh" />
+    <div class="page-header">
+      <div>
+        <h1>总览</h1>
+        <p>项目资源、发布流水线与作业运行态势一览</p>
+      </div>
+      <div class="page-actions">
+        <el-button :loading="refreshing" @click="refresh">
+          <el-icon><Refresh /></el-icon>
+          刷新数据
+        </el-button>
+      </div>
     </div>
     <template v-if="loading">
       <el-row :gutter="16">
@@ -92,7 +101,7 @@ onMounted(load)
 
     <el-row :gutter="16" class="section-row">
       <el-col :xs="24" :lg="12">
-        <el-card>
+        <el-card class="dash-glass-card">
           <template #header>
             <span class="section-title"><el-icon><Monitor /></el-icon> 主机连通性</span>
           </template>
@@ -120,7 +129,7 @@ onMounted(load)
 
     <el-row :gutter="16" class="section-row">
       <el-col :xs="24" :lg="12">
-        <el-card>
+        <el-card class="dash-glass-card">
           <template #header>
             <span class="section-title"><el-icon><Promotion /></el-icon> 发布流水线（近 7 天）</span>
           </template>
@@ -161,7 +170,7 @@ onMounted(load)
 
     <el-row :gutter="16" class="section-row">
       <el-col :xs="24" :lg="12">
-        <el-card>
+        <el-card class="dash-glass-card">
           <template #header>
             <div class="card-header">
               <span class="section-title">最近发布</span>
@@ -238,6 +247,10 @@ onMounted(load)
   font-weight: 600;
 }
 
+.dash-glass-card {
+  transition: none;
+}
+
 .metric-row {
   display: flex;
   gap: 40px;
@@ -279,16 +292,11 @@ onMounted(load)
   align-items: center;
 }
 
-.dashboard-header {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 12px;
-}
-
 .stat-skeleton {
   height: 120px;
-  border-radius: var(--op-radius, 8px);
-  background: var(--el-fill-color-light);
+  border-radius: var(--op-radius-lg);
+  background: var(--op-surface-muted);
+  border: 1px solid var(--op-border);
   animation: pulse 1.5s infinite;
 }
 
@@ -296,8 +304,18 @@ onMounted(load)
   gap: 8px;
 }
 
+.progress-ring :deep(.el-progress-circle__path) {
+  stroke: var(--op-success) !important;
+}
+
 @keyframes pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.5; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-glass-card:hover {
+    transform: none;
+  }
 }
 </style>

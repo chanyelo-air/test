@@ -21,6 +21,17 @@ class LoginRequest(BaseModel):
     username: str
     password: str
     auth_type: str = Field(default="local", pattern="^(local|ldap)$")
+    captcha_id: str | None = None
+    captcha_code: str | None = None
+
+
+class LoginCaptchaOut(BaseModel):
+    captcha_id: str
+    image: str
+
+
+class LoginStatusOut(BaseModel):
+    captcha_required: bool
 
 
 class UserBase(BaseModel):
@@ -187,6 +198,11 @@ class CredentialOut(BaseModel):
     created_at: datetime
 
 
+class CredentialListOut(BaseModel):
+    items: list[CredentialOut]
+    total: int
+
+
 class SecretCopyBody(BaseModel):
     target_project_ids: list[int]
 
@@ -263,7 +279,9 @@ class AssetGrantBatchCreate(BaseModel):
     target_host_ids: list[int] = Field(default_factory=list)
     target_app_ids: list[int] = Field(default_factory=list)
     target_job_ids: list[int] = Field(default_factory=list)
+    target_database_ids: list[int] = Field(default_factory=list)
     allow_actions: list[str] = Field(default_factory=list)
+    database_allow_actions: list[str] = Field(default_factory=list)
 
 
 class AssetGrantCreate(BaseModel):
@@ -275,6 +293,7 @@ class AssetGrantCreate(BaseModel):
     target_host_id: int | None = None
     target_app_id: int | None = None
     target_job_id: int | None = None
+    target_database_id: int | None = None
     allow_actions: list[str]
 
 
@@ -288,6 +307,7 @@ class AssetGrantOut(BaseModel):
     target_host_id: int | None = None
     target_app_id: int | None = None
     target_job_id: int | None = None
+    target_database_id: int | None = None
     allow_actions: list[str]
     target_label: str = ""
     project_id: int | None = None
@@ -300,13 +320,16 @@ class AssetGrantResourcesOut(BaseModel):
     hosts: list[dict]
     apps: list[dict]
     jobs: list[dict]
+    databases: list[dict] = Field(default_factory=list)
 
 
 class AccessRequestCreate(BaseModel):
     project_id: int
     target_host_ids: list[int] = Field(default_factory=list)
     target_app_ids: list[int] = Field(default_factory=list)
+    target_database_ids: list[int] = Field(default_factory=list)
     allow_actions: list[str] = Field(default_factory=list)
+    database_allow_actions: list[str] = Field(default_factory=list)
     reason: str
 
 
@@ -335,9 +358,12 @@ class AccessRequestOut(BaseModel):
     status: str
     target_host_ids: list[int]
     target_app_ids: list[int]
+    target_database_ids: list[int] = Field(default_factory=list)
     target_host_labels: list[str] = Field(default_factory=list)
     target_app_labels: list[str] = Field(default_factory=list)
+    target_database_labels: list[str] = Field(default_factory=list)
     allow_actions: list[str]
+    database_allow_actions: list[str] = Field(default_factory=list)
     approver_id: int | None = None
     approver_name: str | None = None
     approve_comment: str | None = None
@@ -348,6 +374,62 @@ class AccessRequestOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     resolved_at: datetime | None = None
+
+
+class SqlChangeRequestCreate(BaseModel):
+    project_id: int
+    instance_id: int
+    db_name: str | None = None
+    sql_text: str
+    rollback_sql: str | None = None
+    reason: str
+    batch_instance_ids: list[int] = Field(default_factory=list)
+    execute_at: datetime | None = None
+    source: str = "ticket_page"
+
+
+class SqlChangeRequestDecision(BaseModel):
+    comment: str | None = None
+    delete_confirmed: bool = False
+
+
+class SqlChangeRequestOut(BaseModel):
+    id: int
+    applicant_id: int
+    applicant_name: str | None = None
+    applicant_display_name: str | None = None
+    project_id: int
+    project_name: str | None = None
+    instance_id: int
+    instance_name: str | None = None
+    instance_db_type: str | None = None
+    batch_instance_ids: list[int] = Field(default_factory=list)
+    batch_instance_labels: list[str] = Field(default_factory=list)
+    db_name: str | None = None
+    sql_text: str
+    sql_preview: str
+    rollback_sql: str | None = None
+    reason: str
+    risk_level: str
+    status: str
+    source: str
+    preview_result: dict | None = None
+    execution_result: dict | None = None
+    execute_at: datetime | None = None
+    approver_id: int | None = None
+    approver_name: str | None = None
+    approve_comment: str | None = None
+    delete_confirmed: bool = False
+    created_at: datetime
+    updated_at: datetime
+    resolved_at: datetime | None = None
+    executed_at: datetime | None = None
+
+
+class SqlUploadOut(BaseModel):
+    sql_text: str
+    filename: str | None = None
+    size_bytes: int
 
 
 class ProjectCreate(BaseModel):
@@ -434,6 +516,8 @@ class AppEnvCreate(BaseModel):
     approval_required: bool = False
     binary_artifact_path: str | None = None
     deploy_script: str | None = None
+    git_webhook_enabled: bool = False
+    git_webhook_secret: str | None = None
     # k8s
     kubeconfig_id: int | None = None
     kubeconfig_context: str | None = None
@@ -518,6 +602,8 @@ class AppEnvOut(BaseModel):
     approval_required: bool = False
     binary_artifact_path: str | None = None
     deploy_script: str | None = None
+    git_webhook_enabled: bool = False
+    git_webhook_secret: str | None = None
     # k8s
     kubeconfig_id: int | None = None
     kubeconfig_context: str | None = None
@@ -551,6 +637,9 @@ class AppEnvOut(BaseModel):
     host_bindings: list[AppEnvHostOut] = []
     node_bindings: list[AppEnvNodeOut] = []
     resolved_host_count: int = 0
+    git_webhook_enabled: bool = False
+    git_webhook_url: str | None = None
+    git_webhook_has_secret: bool = False
 
 
 class AppEnvUpdate(BaseModel):
@@ -574,6 +663,8 @@ class AppEnvUpdate(BaseModel):
     approval_required: bool | None = None
     binary_artifact_path: str | None = None
     deploy_script: str | None = None
+    git_webhook_enabled: bool | None = None
+    git_webhook_secret: str | None = None
     # k8s
     kubeconfig_id: int | None = None
     kubeconfig_context: str | None = None
@@ -795,6 +886,7 @@ class PipelineRunOut(BaseModel):
     image_repo: str | None = None
     git_repo_url: str | None = None
     triggered_by_username: str | None = None
+    trigger_source: str = "manual"
     approved_by_username: str | None = None
     approved_at: datetime | None = None
     approval_comment: str | None = None
@@ -1051,6 +1143,14 @@ class RecentJobRunOut(BaseModel):
     created_at: datetime
 
 
+class DashboardTodoOut(BaseModel):
+    key: str
+    title: str
+    count: int
+    path: str
+    severity: str = "warning"
+
+
 class DashboardStatsOut(BaseModel):
     project_count: int
     host_count: int
@@ -1067,6 +1167,8 @@ class DashboardStatsOut(BaseModel):
     job_success_7d: int
     recent_pipeline_runs: list[RecentPipelineRunOut] = []
     recent_job_runs: list[RecentJobRunOut] = []
+    todos: list[DashboardTodoOut] = []
+    failed_pipeline_runs: list[RecentPipelineRunOut] = []
 
 
 class AuditLogOut(BaseModel):
@@ -1219,6 +1321,8 @@ class CloudSyncRequest(BaseModel):
     credential_id: int
     region: str
     node_id: int
+    exclude_name_patterns: list[str] = Field(default_factory=list)
+    exclude_ip_patterns: list[str] = Field(default_factory=list)
 
 
 class CloudSyncRuleCreate(BaseModel):
@@ -1229,6 +1333,8 @@ class CloudSyncRuleCreate(BaseModel):
     node_id: int
     sync_mode: str = Field(default="manual", pattern=r"^(manual|auto)$")
     is_enabled: bool = True
+    exclude_name_patterns: list[str] = Field(default_factory=list)
+    exclude_ip_patterns: list[str] = Field(default_factory=list)
 
 
 class CloudSyncRuleUpdate(BaseModel):
@@ -1239,6 +1345,8 @@ class CloudSyncRuleUpdate(BaseModel):
     node_id: int | None = None
     sync_mode: str | None = Field(default=None, pattern=r"^(manual|auto)$")
     is_enabled: bool | None = None
+    exclude_name_patterns: list[str] | None = None
+    exclude_ip_patterns: list[str] | None = None
 
 
 class CloudSyncRuleOut(BaseModel):
@@ -1255,6 +1363,8 @@ class CloudSyncRuleOut(BaseModel):
     node_name: str | None = None
     sync_mode: str
     is_enabled: bool
+    exclude_name_patterns: list[str] = Field(default_factory=list)
+    exclude_ip_patterns: list[str] = Field(default_factory=list)
     last_sync_at: datetime | None = None
     last_sync_status: str | None = None
     last_sync_message: str | None = None
@@ -1265,6 +1375,7 @@ class CloudSyncRuleOut(BaseModel):
 class CmdbSyncResult(BaseModel):
     created: int = 0
     updated: int = 0
+    skipped: int = 0
     total_fetched: int = 0
     errors: list[str] = []
 

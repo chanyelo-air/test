@@ -32,6 +32,13 @@ from app.services.auth_engine import auth_engine
 from app.services.app_env_service import count_env_hosts, resolve_env_hosts
 from app.core.shell_safety import ShellSafetyError, assert_docker_container_name
 from app.services.app_env_validation import shell_safety_http_detail, validate_app_env_fields
+from app.services.git_webhook_service import (
+    build_git_webhook_url,
+    ensure_webhook_token,
+    read_webhook_secret,
+    rotate_webhook_token,
+    set_webhook_secret,
+)
 
 router = APIRouter(prefix="/projects", tags=["项目空间"])
 
@@ -120,6 +127,29 @@ def _clear_git_runtime_settings(env: AppEnv) -> None:
     env.build_language = "none"
     env.build_language_version = None
     env.auto_install_runtime = False
+
+
+def _apply_git_webhook_settings(env: AppEnv, body: AppEnvCreate | AppEnvUpdate) -> None:
+    if "git_webhook_enabled" in body.model_fields_set:
+        env.git_webhook_enabled = bool(body.git_webhook_enabled)
+        if env.git_webhook_enabled:
+            ensure_webhook_token(env)
+    if "git_webhook_secret" in body.model_fields_set:
+        secret = (body.git_webhook_secret or "").strip()
+        if secret:
+            set_webhook_secret(env, secret)
+        else:
+            env.git_webhook_secret = None
+
+
+def _git_webhook_out_fields(db: Session, env: AppEnv) -> dict[str, object]:
+    enabled = bool(getattr(env, "git_webhook_enabled", False))
+    token = (getattr(env, "git_webhook_token", None) or "").strip()
+    return {
+        "git_webhook_enabled": enabled,
+        "git_webhook_url": build_git_webhook_url(db, token) if enabled and token else None,
+        "git_webhook_has_secret": bool(read_webhook_secret(env)),
+    }
 
 
 def _validate_git_registry(db: Session, registry_id: int | None) -> None:
@@ -681,6 +711,7 @@ def _env_out(db: Session, env: AppEnv) -> AppEnvOut:
         host_bindings=host_bindings,
         node_bindings=node_bindings,
         resolved_host_count=count_env_hosts(db, env),
+        **_git_webhook_out_fields(db, env),
     )
 
 
@@ -819,6 +850,8 @@ def create_app_env(
         k8s_volume_mount_path=body.k8s_volume_mount_path if deploy_type == "k8s" else None,
         image_pull_secret_name=body.image_pull_secret_name if deploy_type == "k8s" else None,
     )
+    if deploy_type == "git":
+        _apply_git_webhook_settings(env, body)
     db.add(env)
     db.flush()
     _set_env_bindings(db, env.id, host_ids, node_ids, host_bindings=host_bindings_input, node_bindings=node_bindings_input)
@@ -945,6 +978,8 @@ def update_app_env(
         env.build_container_image = (body.build_container_image or "").strip() or None
     elif deploy_type != "git":
         env.build_container_image = None
+    if deploy_type == "git":
+        _apply_git_webhook_settings(env, body)
     _validate_app_env_payload(
         deploy_type,
         build_script=env.build_script,
@@ -970,6 +1005,41 @@ def update_app_env(
                 "changes": changes,
             },
         )
+    db.commit()
+    db.refresh(env)
+    return _env_out(db, env)
+
+
+@router.post("/{project_id}/apps/{app_id}/envs/{env_id}/git-webhook/rotate-token", response_model=AppEnvOut)
+def rotate_git_webhook_token(
+    project_id: int,
+    app_id: int,
+    env_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_permission("app:manage")),
+):
+    _require_project_member(db, user, project_id)
+    app = db.query(App).filter(App.id == app_id, App.project_id == project_id).first()
+    if not app:
+        raise HTTPException(status_code=404, detail="应用不存在")
+    env = db.query(AppEnv).filter(AppEnv.id == env_id, AppEnv.app_id == app_id).first()
+    if not env:
+        raise HTTPException(status_code=404, detail="环境不存在")
+    if (getattr(env, "deploy_type", None) or "docker").strip().lower() != "git":
+        raise HTTPException(status_code=400, detail="仅 Git 任务支持 Webhook")
+    env.git_webhook_enabled = True
+    rotate_webhook_token(env)
+    _audit_project(
+        db,
+        user,
+        request,
+        "app_env:rotate_git_webhook",
+        project_id=project_id,
+        resource_type="app_env",
+        resource_id=env_id,
+        detail={"app_id": app_id, "app_name": app.name, "env_name": env.env_name},
+    )
     db.commit()
     db.refresh(env)
     return _env_out(db, env)

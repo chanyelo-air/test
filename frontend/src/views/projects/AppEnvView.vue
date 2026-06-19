@@ -383,8 +383,8 @@ async function loadGitRegistries() {
 
 async function loadCredentials() {
   try {
-    const { data } = await cmdbApi.credentials()
-    credentials.value = data
+    const { data } = await cmdbApi.credentialsAll({ exclude_git: false })
+    credentials.value = data.items
   } catch {
     credentials.value = []
   }

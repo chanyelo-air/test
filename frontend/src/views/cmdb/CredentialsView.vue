@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { cmdbApi } from '@/api'
+import { cmdbApi, type CredentialQueryParams } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useProjectStore } from '@/stores/project'
 import CopyTextButton from '@/components/CopyTextButton.vue'
@@ -36,8 +36,44 @@ const copyTargetOptions = computed(() =>
 )
 
 const list = ref<CredentialRow[]>([])
+const total = ref(0)
+const loading = ref(false)
+const advancedOpen = ref(false)
 const dialogVisible = ref(false)
 const editing = ref<CredentialRow | null>(null)
+
+const filters = ref({
+  keyword: '',
+  cred_types: [] as string[],
+  cloud_provider: '',
+  bound: '' as '' | 'bound' | 'unbound',
+  timeRange: null as [Date, Date] | null,
+  page: 1,
+  page_size: 20,
+})
+
+const CRED_TYPE_OPTIONS = [
+  { value: 'ssh_key', label: 'SSH 私钥' },
+  { value: 'ssh_password', label: 'SSH 密码' },
+  { value: 'cloud_aksk', label: '云 AK/SK' },
+  { value: 'kubeconfig', label: 'Kubeconfig' },
+] as const
+
+function buildQueryParams(): CredentialQueryParams {
+  const params: CredentialQueryParams = {
+    page: filters.value.page,
+    page_size: filters.value.page_size,
+    exclude_git: true,
+  }
+  const keyword = filters.value.keyword.trim()
+  if (keyword) params.keyword = keyword
+  if (filters.value.cred_types.length) params.cred_type = [...filters.value.cred_types]
+  if (filters.value.cloud_provider) params.cloud_provider = filters.value.cloud_provider
+  if (filters.value.bound) params.bound = filters.value.bound
+  if (filters.value.timeRange?.[0]) params.start_time = filters.value.timeRange[0].toISOString()
+  if (filters.value.timeRange?.[1]) params.end_time = filters.value.timeRange[1].toISOString()
+  return params
+}
 
 const form = ref({
   name: '',
@@ -62,8 +98,37 @@ const CRED_TYPE_LABELS: Record<string, string> = {
 }
 
 async function load() {
-  const { data } = await cmdbApi.credentials()
-  list.value = data.filter((c) => c.cred_type !== 'git_http')
+  loading.value = true
+  try {
+    const { data } = await cmdbApi.credentials(buildQueryParams())
+    list.value = data.items
+    total.value = data.total
+  } finally {
+    loading.value = false
+  }
+}
+
+function search() {
+  filters.value.page = 1
+  void load()
+}
+
+function resetFilters() {
+  filters.value = {
+    keyword: '',
+    cred_types: [],
+    cloud_provider: '',
+    bound: '',
+    timeRange: null,
+    page: 1,
+    page_size: filters.value.page_size,
+  }
+  void load()
+}
+
+function onPageChange(page: number) {
+  filters.value.page = page
+  void load()
 }
 
 function resetForm() {
@@ -236,6 +301,14 @@ onMounted(async () => {
   await projectStore.fetchProjects()
   await load()
 })
+
+watch(
+  () => projectStore.currentProjectId,
+  () => {
+    filters.value.page = 1
+    void load()
+  },
+)
 </script>
 
 <template>
@@ -244,7 +317,69 @@ onMounted(async () => {
       <span class="page-toolbar-hint">云 AK/SK、Git 账号可复制到其他项目；SSH 私钥/密码请在各项目单独维护</span>
       <el-button v-if="canManage" type="primary" @click="openDialog()">添加凭证</el-button>
     </div>
-    <el-table :data="list" stripe>
+
+    <el-form :inline="true" class="filters" @submit.prevent="search">
+      <el-form-item label="关键词">
+        <el-input
+          v-model="filters.keyword"
+          clearable
+          placeholder="名称 / 用户名 / AccessKey"
+          style="width: 220px"
+        />
+      </el-form-item>
+      <el-form-item>
+        <el-button type="primary" native-type="submit">查询</el-button>
+        <el-button @click="resetFilters">重置</el-button>
+        <el-button link type="primary" @click="advancedOpen = !advancedOpen">
+          {{ advancedOpen ? '收起高级搜索' : '高级搜索' }}
+        </el-button>
+      </el-form-item>
+    </el-form>
+
+    <el-form v-show="advancedOpen" :inline="true" class="filters filters-advanced">
+      <el-form-item label="类型">
+        <el-select
+          v-model="filters.cred_types"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          clearable
+          placeholder="全部"
+          style="width: 220px"
+        >
+          <el-option
+            v-for="opt in CRED_TYPE_OPTIONS"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="云厂商">
+        <el-select v-model="filters.cloud_provider" clearable placeholder="全部" style="width: 120px">
+          <el-option label="阿里云" value="aliyun" />
+          <el-option label="腾讯云" value="tencent" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="绑定状态">
+        <el-select v-model="filters.bound" clearable placeholder="全部" style="width: 120px">
+          <el-option label="已绑定" value="bound" />
+          <el-option label="未绑定" value="unbound" />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="创建时间">
+        <el-date-picker
+          v-model="filters.timeRange"
+          type="datetimerange"
+          range-separator="至"
+          start-placeholder="开始"
+          end-placeholder="结束"
+          style="width: 360px"
+        />
+      </el-form-item>
+    </el-form>
+
+    <el-table v-loading="loading" :data="list" stripe>
       <el-table-column prop="name" label="名称" />
       <el-table-column label="类型" width="120">
         <template #default="{ row }">{{ CRED_TYPE_LABELS[row.cred_type] || row.cred_type }}</template>
@@ -282,6 +417,17 @@ onMounted(async () => {
         </template>
       </el-table-column>
     </el-table>
+
+    <div class="pager">
+      <el-pagination
+        background
+        layout="total, prev, pager, next"
+        :total="total"
+        :page-size="filters.page_size"
+        :current-page="filters.page"
+        @current-change="onPageChange"
+      />
+    </div>
   </el-card>
 
   <el-dialog v-model="dialogVisible" :title="editing ? '编辑凭证' : '添加凭证'" width="640px">
@@ -474,5 +620,23 @@ onMounted(async () => {
 
 .textarea-with-copy .el-button {
   margin-top: 6px;
+}
+
+.filters {
+  margin-bottom: 12px;
+}
+
+.filters-advanced {
+  padding: 12px 12px 4px;
+  margin-bottom: 16px;
+  border: 1px solid var(--op-border);
+  border-radius: var(--op-radius);
+  background: var(--op-surface-muted);
+}
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 16px;
 }
 </style>

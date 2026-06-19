@@ -14,10 +14,47 @@ export interface SecretCopyResult {
   items: SecretCopyItem[]
 }
 
+export interface CredentialSpec {
+  id: number
+  name: string
+  cred_type: string
+  username: string | null
+  description: string | null
+  created_at: string
+}
+
+export interface CredentialListResult {
+  items: CredentialSpec[]
+  total: number
+}
+
+export interface CredentialQueryParams {
+  keyword?: string
+  cred_type?: string[]
+  cloud_provider?: string
+  start_time?: string
+  end_time?: string
+  bound?: 'bound' | 'unbound'
+  exclude_git?: boolean
+  page?: number
+  page_size?: number
+}
+
 export interface LoginPayload {
   username: string
   password: string
   auth_type: 'local' | 'ldap'
+  captcha_id?: string
+  captcha_code?: string
+}
+
+export interface LoginCaptchaResult {
+  captcha_id: string
+  image: string
+}
+
+export interface LoginStatusResult {
+  captcha_required: boolean
 }
 
 export interface MenuItem {
@@ -85,6 +122,9 @@ export interface AppEnv {
   publish_target?: 'local' | 'remote'
   publish_mode?: 'auto' | 'binary' | 'docker'
   approval_required?: boolean
+  git_webhook_enabled?: boolean
+  git_webhook_url?: string | null
+  git_webhook_has_secret?: boolean
   binary_artifact_path?: string | null
   deploy_script?: string | null
   // k8s deployment fields
@@ -211,6 +251,7 @@ export interface PipelineRun {
   image_repo?: string
   git_repo_url?: string | null
   triggered_by_username?: string
+  trigger_source?: 'manual' | 'webhook' | 'rollback' | string
   approved_by_username?: string | null
   approved_at?: string | null
   approval_comment?: string | null
@@ -234,6 +275,9 @@ export interface PipelineArtifactVersion {
 
 export const authApi = {
   fetchCsrf: () => api.get<{ csrf_token: string }>('/auth/csrf'),
+  loginCaptcha: () => api.get<LoginCaptchaResult>('/auth/login/captcha'),
+  loginStatus: (username: string) =>
+    api.get<LoginStatusResult>('/auth/login/status', { params: { username } }),
   login: (data: LoginPayload) => api.post('/auth/login', data),
   logout: () => api.post('/auth/logout'),
   me: () => api.get<UserInfo>('/auth/me'),
@@ -243,6 +287,24 @@ export const authApi = {
     api.post<{ message: string }>('/auth/change-password', data),
   menus: () => api.get<MenuItem[]>('/auth/menus'),
   edition: () => api.get<EditionInfo>('/auth/edition'),
+}
+
+export interface DashboardTodo {
+  key: string
+  title: string
+  count: number
+  path: string
+  severity: 'warning' | 'danger' | 'info'
+}
+
+export interface DashboardPipelineRun {
+  id: number
+  project_id: number
+  app_name?: string
+  env_name?: string
+  image_tag: string
+  status: string
+  created_at: string
 }
 
 export interface DashboardStats {
@@ -259,15 +321,7 @@ export interface DashboardStats {
   pipeline_success_7d: number
   job_failed_7d: number
   job_success_7d: number
-  recent_pipeline_runs: Array<{
-    id: number
-    project_id: number
-    app_name?: string
-    env_name?: string
-    image_tag: string
-    status: string
-    created_at: string
-  }>
+  recent_pipeline_runs: DashboardPipelineRun[]
   recent_job_runs: Array<{
     id: number
     name: string
@@ -275,6 +329,8 @@ export interface DashboardStats {
     host_count: number
     created_at: string
   }>
+  todos: DashboardTodo[]
+  failed_pipeline_runs: DashboardPipelineRun[]
 }
 
 export const dashboardApi = {
@@ -317,6 +373,8 @@ export const projectApi = {
     }>(`/projects/${projectId}/apps/${appId}/envs/${envId}/copy`, data),
   updateEnv: (projectId: number, appId: number, envId: number, data: object) =>
     api.put(`/projects/${projectId}/apps/${appId}/envs/${envId}`, data),
+  rotateGitWebhookToken: (projectId: number, appId: number, envId: number) =>
+    api.post<AppEnv>(`/projects/${projectId}/apps/${appId}/envs/${envId}/git-webhook/rotate-token`),
   deleteEnv: (projectId: number, appId: number, envId: number) =>
     api.delete<{ message: string }>(`/projects/${projectId}/apps/${appId}/envs/${envId}`),
   updateEnvHostBinding: (
@@ -356,9 +414,31 @@ export const cmdbApi = {
       probe_method: string
       error?: string | null
       last_probed_at?: string | null
-    }> }>('/cmdb/hosts/probe', data || {}),
-  probeHost: (hostId: number) => api.post(`/cmdb/hosts/${hostId}/probe`),
-  credentials: () => api.get('/cmdb/credentials'),
+    }> }>('/cmdb/hosts/probe', data || {}, { timeout: 180000 }),
+  probeHost: (hostId: number) =>
+    api.post<{
+      total: number
+      online: number
+      offline: number
+      results: Array<{
+        host_id: number
+        host_name: string
+        is_alive: boolean
+        probe_method: string
+        error?: string | null
+        last_probed_at?: string | null
+      }>
+    }>(`/cmdb/hosts/${hostId}/probe`, {}, { timeout: 90000 }),
+  credentials: (params?: CredentialQueryParams) =>
+    api.get<CredentialListResult>('/cmdb/credentials', {
+      params,
+      paramsSerializer: { indexes: null },
+    }),
+  credentialsAll: (params?: Omit<CredentialQueryParams, 'page' | 'page_size'>) =>
+    api.get<CredentialListResult>('/cmdb/credentials', {
+      params: { page: 1, page_size: 500, exclude_git: true, ...params },
+      paramsSerializer: { indexes: null },
+    }),
   createCredential: (data: object) => api.post('/cmdb/credentials', data),
   updateCredential: (credId: number, data: object) => api.put(`/cmdb/credentials/${credId}`, data),
   validateCredential: (data: object) => api.post('/cmdb/credentials/validate', data),
@@ -366,10 +446,8 @@ export const cmdbApi = {
   copyCredential: (credId: number, data: { target_project_ids: number[] }) =>
     api.post<SecretCopyResult>(`/cmdb/credentials/${credId}/copy`, data),
   cloudRegions: () => api.get<{ aliyun: string[]; tencent: string[] }>('/cmdb/cloud/regions'),
-  syncAliyun: (data: { credential_id: number; region: string; node_id: number }) =>
-    api.post<CmdbSyncResult>('/cmdb/sync/aliyun', data),
-  syncTencent: (data: { credential_id: number; region: string; node_id: number }) =>
-    api.post<CmdbSyncResult>('/cmdb/sync/tencent', data),
+  syncAliyun: (data: CloudSyncPayload) => api.post<CmdbSyncResult>('/cmdb/sync/aliyun', data),
+  syncTencent: (data: CloudSyncPayload) => api.post<CmdbSyncResult>('/cmdb/sync/tencent', data),
   cloudSyncRules: () => api.get<CloudSyncRule[]>('/cmdb/cloud-sync-rules'),
   createCloudSyncRule: (data: CloudSyncRulePayload) =>
     api.post<CloudSyncRule>('/cmdb/cloud-sync-rules', data),
@@ -409,9 +487,12 @@ export interface AccessRequest {
   status: 'pending' | 'approved' | 'rejected' | 'cancelled'
   target_host_ids: number[]
   target_app_ids: number[]
+  target_database_ids: number[]
   target_host_labels: string[]
   target_app_labels: string[]
+  target_database_labels: string[]
   allow_actions: string[]
+  database_allow_actions: string[]
   approver_id?: number | null
   approver_name?: string | null
   approve_comment?: string | null
@@ -430,7 +511,7 @@ export const accessRequestApi = {
   projects: () => api.get<AssetGrantProject[]>('/access-requests/projects'),
   resources: (projectId: number) =>
     api.get<AssetGrantResources>(`/access-requests/resources?project_id=${projectId}`),
-  hostActions: () => api.get<{ host: AssetGrantAction[] }>('/access-requests/actions'),
+  hostActions: () => api.get<{ host: AssetGrantAction[]; database: AssetGrantAction[] }>('/access-requests/actions'),
   durations: () => api.get<Array<{ value: string; label: string }>>('/access-requests/durations'),
   create: (data: object) => api.post<AccessRequest>('/access-requests', data),
   approve: (id: number, data: { comment?: string; duration?: string }) =>
@@ -440,11 +521,82 @@ export const accessRequestApi = {
   cancel: (id: number) => api.post<AccessRequest>(`/access-requests/${id}/cancel`),
 }
 
+export interface SqlChangeRequest {
+  id: number
+  applicant_id: number
+  applicant_name?: string | null
+  applicant_display_name?: string | null
+  project_id: number
+  project_name?: string | null
+  instance_id: number
+  instance_name?: string | null
+  instance_db_type?: string | null
+  batch_instance_ids: number[]
+  batch_instance_labels: string[]
+  db_name?: string | null
+  sql_text: string
+  sql_preview: string
+  rollback_sql?: string | null
+  reason: string
+  risk_level: 'dml' | 'delete' | 'batch'
+  status: 'pending' | 'scheduled' | 'executed' | 'failed' | 'rejected' | 'cancelled'
+  source: string
+  preview_result?: Record<string, unknown> | null
+  execution_result?: Record<string, unknown> | null
+  execute_at?: string | null
+  approver_id?: number | null
+  approver_name?: string | null
+  approve_comment?: string | null
+  delete_confirmed: boolean
+  created_at: string
+  updated_at: string
+  resolved_at?: string | null
+  executed_at?: string | null
+}
+
+export interface SqlRequestInstance {
+  id: number
+  name: string
+  db_type: string
+  db_name: string
+  requires_sql_ticket: boolean
+}
+
+export const sqlRequestApi = {
+  list: (scope: 'mine' | 'pending' | 'all' = 'mine') =>
+    api.get<SqlChangeRequest[]>(`/sql-requests?scope=${scope}`),
+  get: (id: number) => api.get<SqlChangeRequest>(`/sql-requests/${id}`),
+  preview: (id: number) => api.get<Record<string, unknown>>(`/sql-requests/${id}/preview`),
+  projects: () => api.get<AssetGrantProject[]>('/sql-requests/projects'),
+  instances: (projectId: number) => api.get<SqlRequestInstance[]>(`/sql-requests/instances?project_id=${projectId}`),
+  uploadSql: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post<{ sql_text: string; filename?: string; size_bytes: number }>('/sql-requests/upload-sql', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+  },
+  create: (data: object) => api.post<SqlChangeRequest>('/sql-requests', data),
+  approve: (id: number, data: { comment?: string; delete_confirmed?: boolean }) =>
+    api.post<SqlChangeRequest>(`/sql-requests/${id}/approve`, data),
+  reject: (id: number, data: { comment?: string }) => api.post<SqlChangeRequest>(`/sql-requests/${id}/reject`, data),
+  cancel: (id: number) => api.post<SqlChangeRequest>(`/sql-requests/${id}/cancel`),
+}
+
 export interface CmdbSyncResult {
   created: number
   updated: number
+  skipped: number
   total_fetched: number
   errors: string[]
+}
+
+export interface CloudSyncPayload {
+  credential_id: number
+  region: string
+  node_id: number
+  exclude_name_patterns?: string[]
+  exclude_ip_patterns?: string[]
 }
 
 export interface CmdbNodeOption {
@@ -469,6 +621,8 @@ export interface CloudSyncRule {
   last_sync_at?: string
   last_sync_status?: string
   last_sync_message?: string
+  exclude_name_patterns?: string[]
+  exclude_ip_patterns?: string[]
   created_at: string
   updated_at: string
 }
@@ -481,6 +635,8 @@ export interface CloudSyncRulePayload {
   node_id: number
   sync_mode: 'manual' | 'auto'
   is_enabled?: boolean
+  exclude_name_patterns?: string[]
+  exclude_ip_patterns?: string[]
 }
 
 export interface CmdbImportResult {
@@ -528,6 +684,7 @@ export interface AssetGrant {
   target_host_id: number | null
   target_app_id: number | null
   target_job_id: number | null
+  target_database_id: number | null
   allow_actions: string[]
   target_label?: string
   project_id?: number | null
@@ -551,6 +708,7 @@ export interface AssetGrantResources {
   hosts: Array<{ id: number; name: string; hostname: string; ip: string; node_id: number }>
   apps: Array<{ id: number; name: string; env_names: string[] }>
   jobs: Array<{ id: number; name: string; script_preview: string }>
+  databases: Array<{ id: number; name: string; db_type: string; host: string; port: number }>
 }
 
 export interface CmdbNodeTree {
@@ -1174,4 +1332,196 @@ export const notificationApi = {
   unreadCount: () => api.get<{ count: number }>('/notifications/unread-count'),
   markAsRead: (id: number) => api.put<{ message: string }>(`/notifications/${id}/read`),
   markAllAsRead: () => api.put<{ message: string }>('/notifications/read-all'),
+}
+
+export interface DatabaseGroupSpec {
+  id: number
+  parent_id: number | null
+  name: string
+  path: string
+  description: string | null
+  sort_order: number
+  children: DatabaseGroupSpec[]
+}
+
+export interface DatabaseTreeNodeSpec {
+  key: string
+  node_type: 'group' | 'instance'
+  id: number
+  name: string
+  db_type?: string | null
+  is_alive?: boolean | null
+  description?: string | null
+  children: DatabaseTreeNodeSpec[]
+}
+
+export interface DatabaseInstanceSpec {
+  id: number
+  name: string
+  db_type: string
+  host: string
+  port: number
+  db_name: string
+  credential_id: number | null
+  credential_name: string | null
+  group_id: number | null
+  group_name: string | null
+  extra_params: Record<string, unknown>
+  project_id: number
+  is_alive: boolean
+  last_probed_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface DatabaseListResult {
+  items: DatabaseInstanceSpec[]
+  total: number
+}
+
+export interface DatabaseQueryResult {
+  success: boolean
+  query_type: string
+  columns: string[]
+  rows: unknown[][]
+  row_count: number
+  total?: number | null
+  page?: number | null
+  page_size?: number | null
+  paginated?: boolean
+  in_transaction?: boolean
+  affected_rows: number | null
+  duration_ms: number
+  message: string | null
+  error: string | null
+}
+
+export interface ProbeResult {
+  is_alive: boolean
+  error: string | null
+  duration_ms: number
+}
+
+export interface TableColumnSpec {
+  name: string
+  type: string
+  nullable: boolean
+  default: unknown
+  extra: string
+}
+
+export interface TableStructureResult {
+  columns: TableColumnSpec[]
+}
+
+export interface TableDataResult {
+  columns: string[]
+  rows: Record<string, unknown>[]
+  primary_keys: string[]
+  total: number
+  page: number
+  page_size: number
+  editable: boolean
+  insertable: boolean
+  in_transaction?: boolean
+}
+
+export interface ColumnFilterSpec {
+  column: string
+  op: 'eq' | 'ne' | 'like' | 'starts' | 'ends' | 'gt' | 'lt' | 'gte' | 'lte' | 'null' | 'notnull'
+  value?: string
+}
+
+export interface RowMutationResult {
+  affected_rows: number
+  message: string
+  inserted_key?: Record<string, unknown> | null
+  in_transaction?: boolean
+}
+
+export interface TableIndexSpec {
+  name: string
+  unique: boolean
+  columns: string[]
+  index_type: string
+  definition?: string | null
+}
+
+export interface TransactionStatus {
+  active: boolean
+}
+
+export const databaseApi = {
+  groupTree: () => api.get<DatabaseTreeNodeSpec[]>('/databases/groups/tree'),
+  createGroup: (body: { name: string; parent_id?: number | null; description?: string | null }) =>
+    api.post<DatabaseGroupSpec>('/databases/groups', body),
+  updateGroup: (id: number, body: Partial<{ name: string; parent_id: number | null; description: string | null }>) =>
+    api.put<DatabaseGroupSpec>(`/databases/groups/${id}`, body),
+  deleteGroup: (id: number) => api.delete<{ message: string }>(`/databases/groups/${id}`),
+  list: (params?: {
+    db_type?: string
+    keyword?: string
+    group_id?: number
+    instance_id?: number
+    ungrouped?: boolean
+    page?: number
+    page_size?: number
+  }) => api.get<DatabaseListResult>('/databases', { params }),
+  create: (body: { name: string; db_type: string; host: string; port: number; db_name?: string; credential_id?: number | null; group_id?: number | null; extra_params?: Record<string, unknown> }) =>
+    api.post<DatabaseInstanceSpec>('/databases', body),
+  get: (id: number) => api.get<DatabaseInstanceSpec>(`/databases/${id}`),
+  update: (id: number, body: Partial<{ name: string; host: string; port: number; db_name: string; credential_id: number | null; group_id: number | null; extra_params: Record<string, unknown> }>) =>
+    api.put<DatabaseInstanceSpec>(`/databases/${id}`, body),
+  delete: (id: number) => api.delete<{ message: string }>(`/databases/${id}`),
+  moveInstances: (body: { instance_ids: number[]; target_group_id: number | null }) =>
+    api.post<{ message: string }>('/databases/instances/move', body),
+  probe: (id: number) => api.post<ProbeResult>(`/databases/${id}/probe`),
+  query: (id: number, sql: string, params?: { page?: number; page_size?: number; signal?: AbortSignal; timeout?: number }) => {
+    const { signal, timeout, ...body } = params || {}
+    return api.post<DatabaseQueryResult>(`/databases/${id}/query`, { sql, ...body }, { signal, timeout })
+  },
+  queryBatch: (id: number, sqls: string[], params?: { page?: number; page_size?: number }) =>
+    api.post<{ results: DatabaseQueryResult[] }>(`/databases/${id}/query/batch`, { sqls, ...params }),
+  transactionStatus: (id: number) => api.get<TransactionStatus>(`/databases/${id}/transaction`),
+  beginTransaction: (id: number) => api.post<TransactionStatus>(`/databases/${id}/transaction/begin`),
+  commitTransaction: (id: number) => api.post<TransactionStatus>(`/databases/${id}/transaction/commit`),
+  rollbackTransaction: (id: number) => api.post<TransactionStatus>(`/databases/${id}/transaction/rollback`),
+  tables: (id: number, params?: { offset?: number; limit?: number }) =>
+    api.get<{ tables: string[]; total: number; offset: number; limit: number; has_more: boolean }>(
+      `/databases/${id}/tables`,
+      { params },
+    ),
+  databases: (id: number) => api.get<{ databases: string[] }>(`/databases/${id}/databases`),
+  useDatabase: (id: number, dbName: string) => api.post<DatabaseInstanceSpec>(`/databases/${id}/use-database`, { db_name: dbName }),
+  structure: (id: number, tableName: string) => api.get<TableStructureResult>(`/databases/${id}/structure/${encodeURIComponent(tableName)}`),
+  indexes: (id: number, tableName: string) =>
+    api.get<{ indexes: TableIndexSpec[] }>(`/databases/${id}/structure/${encodeURIComponent(tableName)}/indexes`),
+  addColumn: (id: number, tableName: string, body: { name: string; type: string; nullable?: boolean; default?: string | null; after?: string | null }) =>
+    api.post<{ message: string }>(`/databases/${id}/structure/${encodeURIComponent(tableName)}/columns`, body),
+  modifyColumn: (id: number, tableName: string, columnName: string, body: { type: string; nullable?: boolean; default?: string | null }) =>
+    api.put<{ message: string }>(`/databases/${id}/structure/${encodeURIComponent(tableName)}/columns/${encodeURIComponent(columnName)}`, body),
+  dropColumn: (id: number, tableName: string, columnName: string) =>
+    api.delete<{ message: string }>(`/databases/${id}/structure/${encodeURIComponent(tableName)}/columns/${encodeURIComponent(columnName)}`),
+  addIndex: (id: number, tableName: string, body: { name: string; columns: string[]; unique?: boolean }) =>
+    api.post<{ message: string }>(`/databases/${id}/structure/${encodeURIComponent(tableName)}/indexes`, body),
+  dropIndex: (id: number, tableName: string, indexName: string) =>
+    api.delete<{ message: string }>(`/databases/${id}/structure/${encodeURIComponent(tableName)}/indexes/${encodeURIComponent(indexName)}`),
+  tableData: (
+    id: number,
+    tableName: string,
+    params?: {
+      page?: number
+      page_size?: number
+      sort_by?: string
+      sort_dir?: 'asc' | 'desc'
+      filters?: string
+    },
+  ) => api.get<TableDataResult>(`/databases/${id}/tables/${encodeURIComponent(tableName)}/data`, { params }),
+  insertRow: (id: number, tableName: string, body: { values: Record<string, unknown> }) =>
+    api.post<RowMutationResult>(`/databases/${id}/tables/${encodeURIComponent(tableName)}/rows`, body),
+  updateRow: (id: number, tableName: string, body: { primary_key: Record<string, unknown>; changes: Record<string, unknown> }) =>
+    api.put<RowMutationResult>(`/databases/${id}/tables/${encodeURIComponent(tableName)}/rows`, body),
+  deleteRow: (id: number, tableName: string, body: { primary_key: Record<string, unknown> }) =>
+    api.delete<RowMutationResult>(`/databases/${id}/tables/${encodeURIComponent(tableName)}/rows`, { data: body }),
+  killQuery: (id: number, queryId: number | string) => api.post<{ message: string }>(`/databases/${id}/kill-query`, { query_id: queryId }),
 }

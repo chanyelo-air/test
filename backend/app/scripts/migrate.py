@@ -145,6 +145,9 @@ def run_light_migrations() -> None:
             ("k8s_volume_mount_path", "VARCHAR(256)"),
             ("image_pull_secret_name", "VARCHAR(128)"),
             ("helm_registry_id", "INTEGER"),
+            ("git_webhook_enabled", "BOOLEAN DEFAULT 0"),
+            ("git_webhook_token", "VARCHAR(64)"),
+            ("git_webhook_secret", "VARCHAR(512)"),
         ):
             if col_name not in columns:
                 with engine.begin() as conn:
@@ -227,6 +230,7 @@ def run_light_migrations() -> None:
             ("artifact_path", "VARCHAR(512)"),
             ("rollback_source_run_id", "INTEGER"),
             ("online_hosts_only", "BOOLEAN DEFAULT 0"),
+            ("trigger_source", "VARCHAR(16) DEFAULT 'manual'"),
         ):
             if col_name not in columns:
                 with engine.begin() as conn:
@@ -343,6 +347,8 @@ def run_light_migrations() -> None:
         for col_name, col_type in (
             ("grant_duration", "VARCHAR(16)"),
             ("grant_expires_at", "DATETIME"),
+            ("target_database_ids", "JSON"),
+            ("database_allow_actions", "JSON"),
         ):
             if col_name not in ar_columns:
                 with engine.begin() as conn:
@@ -453,12 +459,24 @@ def run_light_migrations() -> None:
                         last_sync_at DATETIME,
                         last_sync_status VARCHAR(32),
                         last_sync_message VARCHAR(512),
+                        exclude_name_patterns JSON,
+                        exclude_ip_patterns JSON,
                         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
                     )
                     """
                 )
             )
+
+    if inspector.has_table("cloud_sync_rules"):
+        columns = {col["name"] for col in inspector.get_columns("cloud_sync_rules")}
+        if "exclude_name_patterns" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE cloud_sync_rules ADD COLUMN exclude_name_patterns JSON"))
+        columns = {col["name"] for col in inspector.get_columns("cloud_sync_rules")}
+        if "exclude_ip_patterns" not in columns:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE cloud_sync_rules ADD COLUMN exclude_ip_patterns JSON"))
 
     if inspector.has_table("system_settings"):
         from app.core.database import SessionLocal
@@ -471,11 +489,11 @@ def run_light_migrations() -> None:
             db.close()
 
     from app.core.database import SessionLocal
-    from app.services.job_template_marketplace import seed_marketplace_defaults
+    from app.services.job_template_marketplace import ensure_marketplace_defaults
 
     db = SessionLocal()
     try:
-        if seed_marketplace_defaults(db):
+        if ensure_marketplace_defaults(db):
             db.commit()
     finally:
         db.close()
@@ -531,6 +549,115 @@ def run_light_migrations() -> None:
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_user_id ON notifications(user_id)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_is_read ON notifications(is_read)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_notifications_created_at ON notifications(created_at)"))
+
+    if not inspector.has_table("database_instances"):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS database_instances (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        name VARCHAR(128) NOT NULL,
+                        db_type VARCHAR(32) NOT NULL,
+                        host VARCHAR(255) NOT NULL,
+                        port INTEGER NOT NULL,
+                        db_name VARCHAR(128) NOT NULL DEFAULT '',
+                        credential_id INTEGER REFERENCES credentials(id) ON DELETE SET NULL,
+                        extra_params JSON NOT NULL DEFAULT '{}',
+                        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                        is_alive BOOLEAN DEFAULT 0,
+                        last_probed_at DATETIME,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_database_instances_project_id ON database_instances(project_id)"))
+
+    # 为 asset_grants 添加 target_database_id 列（幂等）
+    col_names = {c["name"] for c in inspector.get_columns("asset_grants")}
+    if "target_database_id" not in col_names:
+        with engine.begin() as conn:
+            dialect = engine.dialect.name
+            if dialect == "postgresql":
+                conn.execute(text("ALTER TABLE asset_grants ADD COLUMN target_database_id INTEGER REFERENCES database_instances(id) ON DELETE CASCADE"))
+            else:
+                conn.execute(text("ALTER TABLE asset_grants ADD COLUMN target_database_id INTEGER REFERENCES database_instances(id) ON DELETE CASCADE"))
+
+    if not inspector.has_table("database_groups"):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS database_groups (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                        parent_id INTEGER REFERENCES database_groups(id) ON DELETE CASCADE,
+                        name VARCHAR(128) NOT NULL,
+                        path VARCHAR(1024) NOT NULL,
+                        description VARCHAR(255),
+                        sort_order INTEGER DEFAULT 0,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                    )
+                    """
+                )
+            )
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_database_groups_project_id ON database_groups(project_id)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_database_groups_path ON database_groups(path)"))
+
+    if inspector.has_table("database_instances"):
+        inst_cols = {c["name"] for c in inspector.get_columns("database_instances")}
+        if "group_id" not in inst_cols:
+            with engine.begin() as conn:
+                dialect = engine.dialect.name
+                if dialect == "postgresql":
+                    conn.execute(text(
+                        "ALTER TABLE database_instances ADD COLUMN group_id INTEGER "
+                        "REFERENCES database_groups(id) ON DELETE SET NULL"
+                    ))
+                else:
+                    conn.execute(text(
+                        "ALTER TABLE database_instances ADD COLUMN group_id INTEGER "
+                        "REFERENCES database_groups(id) ON DELETE SET NULL"
+                    ))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_database_instances_group_id ON database_instances(group_id)"))
+
+    if not inspector.has_table("sql_change_requests"):
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS sql_change_requests (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        applicant_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                        instance_id INTEGER NOT NULL REFERENCES database_instances(id) ON DELETE CASCADE,
+                        batch_instance_ids JSON NOT NULL DEFAULT '[]',
+                        db_name VARCHAR(128),
+                        sql_text TEXT NOT NULL,
+                        rollback_sql TEXT,
+                        reason TEXT NOT NULL,
+                        risk_level VARCHAR(32) NOT NULL DEFAULT 'dml',
+                        status VARCHAR(32) NOT NULL DEFAULT 'pending',
+                        source VARCHAR(32) NOT NULL DEFAULT 'ticket_page',
+                        preview_result JSON,
+                        execution_result JSON,
+                        execute_at DATETIME,
+                        approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+                        approve_comment TEXT,
+                        delete_confirmed BOOLEAN DEFAULT 0,
+                        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                        resolved_at DATETIME,
+                        executed_at DATETIME
+                    )
+                    """
+                )
+            )
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sql_change_requests_applicant_id ON sql_change_requests(applicant_id)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sql_change_requests_status ON sql_change_requests(status)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_sql_change_requests_execute_at ON sql_change_requests(execute_at)"))
 
     _sync_permission_catalog_on_migrate()
 

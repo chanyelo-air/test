@@ -28,6 +28,19 @@ UI_PERSIST_KEYS = frozenset({
     "pipeline_celery_fallback_local",
     "celery_worker_concurrency",
     "celery_worker_replicas",
+    "db_query_global_concurrency",
+    "db_query_instance_concurrency",
+    "db_query_user_rate_per_minute",
+    "db_query_slot_timeout_seconds",
+    "terminal_connect_max_per_ip",
+    "terminal_connect_max_per_user",
+})
+
+_DB_QUERY_SETTING_KEYS = frozenset({
+    "db_query_global_concurrency",
+    "db_query_instance_concurrency",
+    "db_query_user_rate_per_minute",
+    "db_query_slot_timeout_seconds",
 })
 
 ENV_KEY_ALIASES: dict[str, str] = {
@@ -38,6 +51,7 @@ DEFAULTS: dict[str, Any] = {
     "platform_name": "",
     "platform_subtitle": "",
     "platform_tagline": "",
+    "platform_public_base_url": "",
     "platform_logo_url": "",
     "platform_logo_abbr": "",
     "platform_copyright_text": "",
@@ -60,6 +74,7 @@ DEFAULTS: dict[str, Any] = {
     "pipeline_lock_ttl_seconds": 1800,
     "pipeline_run_retention": 0,
     "audit_log_retention_days": 90,
+    "sql_audit_retention_days": 90,
     "session_recording_retention_days": 90,
     "terminal_watermark_enabled": False,
     "terminal_idle_timeout_minutes": 0,
@@ -80,6 +95,12 @@ DEFAULTS: dict[str, Any] = {
     "sftp_max_read_kb": 512,
     "platform_logo_max_mb": 2,
     "http_max_body_mb": 64,
+    "db_query_global_concurrency": 8,
+    "db_query_instance_concurrency": 3,
+    "db_query_user_rate_per_minute": 10,
+    "db_query_slot_timeout_seconds": 20,
+    "terminal_connect_max_per_ip": 150,
+    "terminal_connect_max_per_user": 30,
 }
 
 BRANDING_LOGO_API_PATH = "/api/v1/system/branding/logo"
@@ -97,6 +118,8 @@ SETTING_GROUPS: list[dict[str, Any]] = [
              "hint": "侧边栏 Logo 下方短文案"},
             {"key": "platform_tagline", "label": "登录页标语", "placeholder": "留空默认「企业级轻量容器云运维平台」",
              "hint": "登录页品牌区主标题下方的描述"},
+            {"key": "platform_public_base_url", "label": "公网访问地址", "placeholder": "https://plat.example.com",
+             "hint": "对外 Webhook 等链接使用此基址（勿带末尾 /）；留空则使用相对路径"},
             {"key": "platform_copyright_text", "label": "版权文本", "type": "textarea",
              "placeholder": "留空自动显示「© 年份 平台名称」",
              "hint": "登录页底部版权信息，留空自动生成"},
@@ -151,19 +174,21 @@ SETTING_GROUPS: list[dict[str, Any]] = [
             {"key": "pipeline_use_celery", "label": "启用 Celery 异步任务", "type": "bool"},
             {"key": "pipeline_celery_fallback_local", "label": "Worker 不可用时回退本地线程", "type": "bool"},
             {"key": "celery_worker_concurrency", "label": "Worker 并发数（每容器）", "type": "int",
-             "hint": "每个 Celery 容器可同时执行的后台任务数；保存后需点击「应用 Celery 配置」重启 Worker 才生效。"
-                    "同一应用同时只能有 1 个发布（应用级锁），并发主要用于不同应用/作业并行。"},
+             "hint": "SQLite 生产建议 2；PostgreSQL 100 人建议 4。保存后需「应用 Celery 配置」"},
             {"key": "celery_worker_replicas", "label": "Worker 容器副本数", "type": "int",
-             "hint": "Celery 容器数量；保存后需点击「应用 Celery 配置」扩容/重启才生效。"},
+             "hint": "SQLite 生产建议 1；PostgreSQL 100 人建议 2。保存后需「应用 Celery 配置」"},
         ],
     },
     {
         "key": "security",
         "title": "安全与审计",
         "fields": [
-            {"key": "audit_log_retention_days", "label": "审计日志保留天数", "type": "int",
+            {"key": "audit_log_retention_days", "label": "操作审计日志保留天数", "type": "int",
              "placeholder": "0 表示不限制",
-             "hint": "超过保留天数的审计日志自动删除；保存配置或后端启动时立即清理"},
+             "hint": "超过保留天数的平台操作审计（不含数据库 SQL 审计）自动删除；保存配置或后端启动时立即清理"},
+            {"key": "sql_audit_retention_days", "label": "SQL 审计日志保留天数", "type": "int",
+             "placeholder": "0 表示不限制",
+             "hint": "超过保留天数的数据库 SQL 与实例操作审计（database:*）自动删除；保存配置或后端启动时立即清理"},
             {"key": "session_recording_retention_days", "label": "会话录像保留天数", "type": "int",
              "placeholder": "0 表示不限制",
              "hint": "超过保留天数的 WebSSH 会话录像自动删除；保存配置或后端启动时立即清理"},
@@ -174,7 +199,11 @@ SETTING_GROUPS: list[dict[str, Any]] = [
              "hint": "用户无键盘输入超过该时长自动断开 SSH；0 表示关闭。仅统计用户输入，服务端输出不计入"},
             {"key": "terminal_max_sessions_per_user", "label": "单用户并发会话上限", "type": "int",
              "placeholder": "0 表示不限制",
-             "hint": "同一账号同时打开的 WebSSH 连接数上限；0 表示不限制。多标签/多窗口各计 1 个会话"},
+             "hint": "同一账号同时打开的 WebSSH 连接数上限；0 表示不限制。100 人场景可设 5～10"},
+            {"key": "terminal_connect_max_per_ip", "label": "终端连接频率上限（每 IP / 5 分钟）", "type": "int",
+             "hint": "同一 IP 5 分钟内发起 WebSSH 连接次数上限；100 人同出口 NAT 建议 150+"},
+            {"key": "terminal_connect_max_per_user", "label": "终端连接频率上限（每用户 / 5 分钟）", "type": "int",
+             "hint": "单用户 5 分钟内发起 WebSSH 连接次数上限；100 人场景建议 30+"},
             {"key": "sftp_max_upload_mb", "label": "SFTP 单文件上传上限（MB）", "type": "int",
              "placeholder": "8192",
              "hint": "Web SFTP 单个文件最大体积；8192 = 8GB。保存后立即生效"},
@@ -206,6 +235,20 @@ SETTING_GROUPS: list[dict[str, Any]] = [
             {"key": "host_probe_timeout_seconds", "label": "探活超时（秒）", "type": "int",
              "placeholder": "5",
              "hint": "单次探测超时，1–30 秒"},
+        ],
+    },
+    {
+        "key": "database",
+        "title": "数据库 SQL 窗口",
+        "fields": [
+            {"key": "db_query_global_concurrency", "label": "全局查询并发上限", "type": "int",
+             "hint": "SQLite 生产建议 8；PostgreSQL 100 人建议 30"},
+            {"key": "db_query_instance_concurrency", "label": "单实例查询并发上限", "type": "int",
+             "hint": "SQLite 生产建议 3；PostgreSQL 100 人建议 8"},
+            {"key": "db_query_user_rate_per_minute", "label": "单用户查询频率（次/分钟）", "type": "int",
+             "hint": "SQLite 生产建议 10；PostgreSQL 100 人建议 20"},
+            {"key": "db_query_slot_timeout_seconds", "label": "并发槽位等待超时（秒）", "type": "int",
+             "hint": "SQLite 生产建议 20；PostgreSQL 100 人建议 25"},
         ],
     },
     {
@@ -388,6 +431,18 @@ def _coerce_value(key: str, raw: Any, field_type: str = "str") -> Any:
             return max(1, min(val, 20))
         if key == "http_max_body_mb":
             return max(8, min(val, 10240))
+        if key == "db_query_global_concurrency":
+            return max(1, min(val, 100))
+        if key == "db_query_instance_concurrency":
+            return max(1, min(val, 50))
+        if key == "db_query_user_rate_per_minute":
+            return max(1, min(val, 120))
+        if key == "db_query_slot_timeout_seconds":
+            return max(5, min(val, 120))
+        if key == "terminal_connect_max_per_ip":
+            return max(10, min(val, 500))
+        if key == "terminal_connect_max_per_user":
+            return max(5, min(val, 200))
         return val
     return str(raw).strip() if isinstance(raw, str) else raw
 
@@ -573,6 +628,10 @@ def update_settings(db: Session, values: dict[str, Any]) -> dict[str, Any]:
                 coerced = assert_safe_webhook_url(str(coerced))
             except UnsafeUrlError as exc:
                 raise ValueError(str(exc)) from exc
+        if key == "platform_public_base_url" and coerced:
+            coerced = str(coerced).strip().rstrip("/")
+            if coerced and not coerced.lower().startswith(("http://", "https://")):
+                raise ValueError("公网访问地址需以 http:// 或 https:// 开头")
         if key == "platform_timezone":
             from app.services.job_schedule_service import validate_timezone
 
@@ -601,6 +660,14 @@ def update_settings(db: Session, values: dict[str, Any]) -> dict[str, Any]:
     persist_ui_settings_to_file(db)
 
     invalidate_cache()
+    if _DB_QUERY_SETTING_KEYS.intersection(values):
+        from app.services.database_query_guard import reload_query_guard_settings
+
+        reload_query_guard_settings(db)
+    if {"terminal_connect_max_per_ip", "terminal_connect_max_per_user"}.intersection(values):
+        from app.services.terminal_connect_rate_limit import invalidate_terminal_connect_limits
+
+        invalidate_terminal_connect_limits()
     from app.services.redis_lock import reset_redis_client
 
     reset_redis_client()
@@ -612,7 +679,11 @@ def update_settings(db: Session, values: dict[str, Any]) -> dict[str, Any]:
 
         if prune_all_pipeline_runs(db):
             db.commit()
-    if "audit_log_retention_days" in values or "session_recording_retention_days" in values:
+    if (
+        "audit_log_retention_days" in values
+        or "sql_audit_retention_days" in values
+        or "session_recording_retention_days" in values
+    ):
         from app.services.retention import prune_all_retention
 
         if any(prune_all_retention(db).values()):

@@ -9,6 +9,7 @@ const GROUP_MENU_PATHS = new Set([
   '/projects',
   '/ops',
   '/security',
+  '/database',
   '/tickets',
   '/system',
 ])
@@ -39,18 +40,28 @@ export const useAuthStore = defineStore('auth', {
     allowedMenuPaths: (state): string[] => {
       const paths: string[] = []
       for (const item of state.menus) {
+        paths.push(item.path)  // 包含组路径，用于前缀匹配子页面
         if (item.children?.length) {
           for (const child of item.children) paths.push(child.path)
-        } else {
-          paths.push(item.path)
         }
       }
       return paths
     },
   },
   actions: {
-    async login(username: string, password: string, authType: 'local' | 'ldap') {
-      await authApi.login({ username, password, auth_type: authType })
+    async login(
+      username: string,
+      password: string,
+      authType: 'local' | 'ldap',
+      captcha?: { captcha_id: string; captcha_code: string },
+    ) {
+      await authApi.login({
+        username,
+        password,
+        auth_type: authType,
+        captcha_id: captcha?.captcha_id,
+        captcha_code: captcha?.captcha_code,
+      })
       await this.fetchProfile()
       this.sessionChecked = true
       await this.fetchMenus()

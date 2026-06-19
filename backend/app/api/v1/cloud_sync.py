@@ -16,7 +16,14 @@ from app.schemas import (
     CmdbSyncResult,
     MessageOut,
 )
-from app.services.cmdb_service import ALIYUN_REGIONS, TENCENT_REGIONS, CmdbServiceError, execute_cloud_sync_rule, sync_cloud_hosts
+from app.services.cmdb_service import (
+    ALIYUN_REGIONS,
+    TENCENT_REGIONS,
+    CmdbServiceError,
+    execute_cloud_sync_rule,
+    normalize_exclude_patterns,
+    sync_cloud_hosts,
+)
 from app.services.project_scope import build_cmdb_node_label, get_node_or_404, get_project_node
 from app.services.audit_service import client_ip, record_audit
 
@@ -61,6 +68,8 @@ def _rule_out(db: Session, rule: CloudSyncRule) -> CloudSyncRuleOut:
         node_name=build_cmdb_node_label(db, rule.node_id),
         sync_mode=rule.sync_mode.value if hasattr(rule.sync_mode, "value") else str(rule.sync_mode),
         is_enabled=rule.is_enabled,
+        exclude_name_patterns=normalize_exclude_patterns(rule.exclude_name_patterns),
+        exclude_ip_patterns=normalize_exclude_patterns(rule.exclude_ip_patterns),
         last_sync_at=rule.last_sync_at,
         last_sync_status=rule.last_sync_status,
         last_sync_message=rule.last_sync_message,
@@ -133,6 +142,8 @@ def create_cloud_sync_rule(
         node_id=body.node_id,
         sync_mode=mode,
         is_enabled=body.is_enabled,
+        exclude_name_patterns=normalize_exclude_patterns(body.exclude_name_patterns),
+        exclude_ip_patterns=normalize_exclude_patterns(body.exclude_ip_patterns),
     )
     db.add(rule)
     db.flush()
@@ -207,6 +218,12 @@ def update_cloud_sync_rule(
     if body.is_enabled is not None:
         rule.is_enabled = body.is_enabled
         changes.append("is_enabled")
+    if body.exclude_name_patterns is not None:
+        rule.exclude_name_patterns = normalize_exclude_patterns(body.exclude_name_patterns)
+        changes.append("exclude_name_patterns")
+    if body.exclude_ip_patterns is not None:
+        rule.exclude_ip_patterns = normalize_exclude_patterns(body.exclude_ip_patterns)
+        changes.append("exclude_ip_patterns")
 
     if changes:
         _audit_cloud(
@@ -305,7 +322,15 @@ def sync_aliyun_hosts(
         provider="aliyun",
     )
     try:
-        result = sync_cloud_hosts(db, "aliyun", body.credential_id, body.region, body.node_id)
+        result = sync_cloud_hosts(
+            db,
+            "aliyun",
+            body.credential_id,
+            body.region,
+            body.node_id,
+            exclude_name_patterns=body.exclude_name_patterns,
+            exclude_ip_patterns=body.exclude_ip_patterns,
+        )
     except CmdbServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _audit_cloud(
@@ -321,6 +346,7 @@ def sync_aliyun_hosts(
             "credential_id": body.credential_id,
             "created": result.get("created", 0),
             "updated": result.get("updated", 0),
+            "skipped": result.get("skipped", 0),
             "total_fetched": result.get("total_fetched", 0),
         },
     )
@@ -344,7 +370,15 @@ def sync_tencent_hosts(
         provider="tencent",
     )
     try:
-        result = sync_cloud_hosts(db, "tencent", body.credential_id, body.region, body.node_id)
+        result = sync_cloud_hosts(
+            db,
+            "tencent",
+            body.credential_id,
+            body.region,
+            body.node_id,
+            exclude_name_patterns=body.exclude_name_patterns,
+            exclude_ip_patterns=body.exclude_ip_patterns,
+        )
     except CmdbServiceError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _audit_cloud(
@@ -360,6 +394,7 @@ def sync_tencent_hosts(
             "credential_id": body.credential_id,
             "created": result.get("created", 0),
             "updated": result.get("updated", 0),
+            "skipped": result.get("skipped", 0),
             "total_fetched": result.get("total_fetched", 0),
         },
     )

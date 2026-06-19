@@ -11,7 +11,10 @@ import { useAuthStore } from '@/stores/auth'
 import { useBrandingStore } from '@/stores/branding'
 import { useTerminalStore } from '@/stores/terminal'
 import type { TerminalHost } from '@/utils/terminal'
-import { consumeTerminalPendingConnect } from '@/utils/openTerminalWindow'
+import {
+  consumeTerminalPendingConnect,
+  type TerminalPendingConnect,
+} from '@/utils/openTerminalWindow'
 
 const route = useRoute()
 const router = useRouter()
@@ -45,12 +48,27 @@ const hostTypeLabel: Record<string, string> = {
   internal: '内网机',
 }
 
+function buildTerminalQuery(): Record<string, string> {
+  const query: Record<string, string> = {}
+  if (modeTab.value === 'sftp') query.tab = 'sftp'
+  return query
+}
+
 function updateQuery() {
-  if (modeTab.value === 'sftp') {
-    router.replace({ path: '/terminal', query: { tab: 'sftp' } })
-  } else {
-    router.replace({ path: '/terminal' })
-  }
+  router.replace({ path: '/terminal', query: buildTerminalQuery() })
+}
+
+function resolvePendingConnect(): TerminalPendingConnect | null {
+  const fromSession = consumeTerminalPendingConnect()
+  if (fromSession) return fromSession
+
+  const hostRaw = route.query.host_id
+  const hostId = Number(Array.isArray(hostRaw) ? hostRaw[0] : hostRaw)
+  if (!Number.isFinite(hostId) || hostId <= 0) return null
+
+  const tabRaw = route.query.tab
+  const tab = (Array.isArray(tabRaw) ? tabRaw[0] : tabRaw) === 'sftp' ? 'sftp' : 'terminal'
+  return { hostId, tab }
 }
 
 function connectHost(host: TerminalHost, tab: 'terminal' | 'sftp' = 'terminal') {
@@ -78,14 +96,19 @@ async function resolveHost(hostId: number): Promise<TerminalHost | undefined> {
 }
 
 async function openPendingConnect(): Promise<boolean> {
-  const pending = consumeTerminalPendingConnect()
+  const pending = resolvePendingConnect()
   if (!pending) return false
+
+  await assetTree.value?.whenReady()
 
   const host = await resolveHost(pending.hostId)
   if (!host) {
     ElMessage.warning('主机不存在或无权连接')
+    updateQuery()
     return true
   }
+
+  assetTree.value?.revealHost(pending.hostId)
   connectHost(host, pending.tab ?? 'terminal')
   return true
 }
@@ -99,6 +122,9 @@ function initModeTabFromRoute() {
 
 function restoreSessions() {
   if (!terminalStore.tabs.length || !terminalStore.activeTabId) return
+  if (terminalStore.activeHostId) {
+    assetTree.value?.revealHost(terminalStore.activeHostId)
+  }
   nextTick(() => terminalPanel.value?.switchTo(terminalStore.activeTabId!))
 }
 
@@ -139,6 +165,7 @@ onMounted(async () => {
   branding.applyDocumentTitle('Web 终端')
   initModeTabFromRoute()
   await nextTick()
+  await assetTree.value?.whenReady()
   if (!(await openPendingConnect())) {
     restoreSessions()
   }
@@ -222,7 +249,7 @@ onMounted(async () => {
 .luna-page {
   height: 100vh;
   display: flex;
-  background: var(--op-bg, #f0f2f5);
+  background: var(--op-bg);
   overflow: hidden;
 }
 
@@ -249,11 +276,11 @@ onMounted(async () => {
   z-index: 3;
   width: 14px;
   height: 48px;
-  border: 1px solid #dcdfe6;
+  border: 1px solid var(--op-border);
   border-left: none;
   border-radius: 0 6px 6px 0;
-  background: var(--el-bg-color);
-  color: #606266;
+  background: var(--op-surface-solid);
+  color: var(--op-text-secondary);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -262,8 +289,8 @@ onMounted(async () => {
 }
 
 .sidebar-toggle:hover {
-  color: #2563eb;
-  border-color: #2563eb;
+  color: var(--op-primary);
+  border-color: var(--op-primary);
 }
 
 .session-shell {
@@ -272,18 +299,19 @@ onMounted(async () => {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--el-bg-color);
+  background: var(--op-surface-solid);
   margin: 8px 8px 8px 0;
-  border-radius: 8px;
+  border-radius: var(--op-radius-lg);
   overflow: hidden;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+  border: 1px solid var(--op-border);
+  box-shadow: var(--op-shadow);
 }
 
 .session-header {
   flex-shrink: 0;
   padding: 10px 16px;
-  border-bottom: 1px solid #ebeef5;
-  background: var(--el-fill-color-lighter);
+  border-bottom: 1px solid var(--op-border);
+  background: var(--op-surface-muted);
 }
 
 .session-title {
@@ -296,12 +324,12 @@ onMounted(async () => {
 .host-name {
   font-size: 15px;
   font-weight: 600;
-  color: #303133;
+  color: var(--op-text);
 }
 
 .host-addr {
   font-size: 12px;
-  color: #909399;
+  color: var(--op-text-muted);
   font-family: Consolas, monospace;
 }
 

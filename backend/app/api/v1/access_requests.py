@@ -44,7 +44,7 @@ def list_projects(
     perms = get_user_permissions(user)
     if "*" not in perms and "ticket:submit" not in perms and "ticket:approve" not in perms:
         raise HTTPException(status_code=403, detail="无权限")
-    return list_request_projects(db)
+    return list_request_projects(db, user)
 
 
 @router.get("/resources", response_model=AssetGrantResourcesOut)
@@ -57,9 +57,12 @@ def get_resources(
     if "*" not in perms and "ticket:submit" not in perms and "ticket:approve" not in perms:
         raise HTTPException(status_code=403, detail="无权限")
     try:
-        return get_request_resources(db, project_id)
+        return get_request_resources(db, project_id, user)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        msg = str(exc)
+        if "无权" in msg:
+            raise HTTPException(status_code=403, detail=msg) from exc
+        raise HTTPException(status_code=404, detail=msg) from exc
 
 
 @router.get("/actions")
@@ -67,7 +70,7 @@ def list_host_actions(user: User = Depends(get_current_user)):
     perms = get_user_permissions(user)
     if "*" not in perms and "ticket:submit" not in perms:
         raise HTTPException(status_code=403, detail="无权限")
-    return {"host": ACTIONS_BY_TARGET["host"]}
+    return {"host": ACTIONS_BY_TARGET["host"], "database": ACTIONS_BY_TARGET["database"]}
 
 
 @router.get("/durations", response_model=list[AccessRequestDurationOption])
@@ -113,7 +116,9 @@ def submit_access_request(
             project_id=body.project_id,
             target_host_ids=body.target_host_ids,
             target_app_ids=body.target_app_ids,
+            target_database_ids=body.target_database_ids,
             allow_actions=body.allow_actions,
+            database_allow_actions=body.database_allow_actions,
             reason=body.reason,
         )
     except ValueError as exc:

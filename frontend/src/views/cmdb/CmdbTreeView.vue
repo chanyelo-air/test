@@ -62,7 +62,13 @@ const syncForm = ref({
   node_id: null as number | null,
   credential_id: null as number | null,
   region: '',
+  exclude_name_text: '',
+  exclude_ip_text: '',
 })
+
+function patternsFromText(text: string) {
+  return text.split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean)
+}
 
 const sshCredentials = computed(() =>
   credentials.value.filter((c) => c.cred_type === 'ssh_key' || c.cred_type === 'ssh_password'),
@@ -141,6 +147,16 @@ function hostProbeLabel(row: any) {
     : { text: '离线', type: 'danger' as const }
 }
 
+function apiErrorMessage(e: any, fallback: string) {
+  const detail = e?.response?.data?.detail
+  if (typeof detail === 'string' && detail.trim()) return detail
+  if (Array.isArray(detail) && detail.length) {
+    return detail.map((item: { msg?: string }) => item.msg || '').filter(Boolean).join('；') || fallback
+  }
+  if (e?.message) return e.message
+  return fallback
+}
+
 async function probeHosts(hostIds?: number[]) {
   probeLoading.value = true
   try {
@@ -149,7 +165,7 @@ async function probeHosts(hostIds?: number[]) {
     if (currentNode.value) await loadHosts(currentNode.value.id)
     else await loadAllHosts()
   } catch (e: any) {
-    ElMessage.error(e.response?.data?.detail || '探活失败')
+    ElMessage.error(apiErrorMessage(e, '探活失败'))
   } finally {
     probeLoading.value = false
   }
@@ -158,12 +174,17 @@ async function probeHosts(hostIds?: number[]) {
 async function probeSingleHost(row: any) {
   probeLoading.value = true
   try {
-    await cmdbApi.probeHost(row.id)
-    ElMessage.success(`主机 ${row.name} 探活完成`)
+    const { data } = await cmdbApi.probeHost(row.id)
+    const result = data.results?.[0]
+    if (result && !result.is_alive) {
+      ElMessage.warning(`主机 ${row.name} 离线${result.error ? `：${result.error}` : ''}`)
+    } else {
+      ElMessage.success(`主机 ${row.name} 探活完成`)
+    }
     if (currentNode.value) await loadHosts(currentNode.value.id)
     else await loadAllHosts()
   } catch (e: any) {
-    ElMessage.error(e.response?.data?.detail || '探活失败')
+    ElMessage.error(apiErrorMessage(e, '探活失败'))
   } finally {
     probeLoading.value = false
   }
@@ -175,8 +196,8 @@ async function loadTree() {
 }
 
 async function loadCredentials() {
-  const { data } = await cmdbApi.credentials()
-  credentials.value = data
+  const { data } = await cmdbApi.credentialsAll()
+  credentials.value = data.items
 }
 
 async function loadJumpHosts() {
@@ -487,6 +508,8 @@ function openSyncDialog() {
     node_id: currentNode.value?.id ?? flatNodes.value[0]?.id ?? null,
     credential_id: cloudCredentials.value[0]?.id ?? null,
     region: regionOptions.value[0] || '',
+    exclude_name_text: '',
+    exclude_ip_text: '',
   }
   syncDialogVisible.value = true
 }
@@ -512,14 +535,21 @@ async function submitCloudSync() {
   }
   syncLoading.value = true
   try {
-    const payload = { credential_id, region, node_id }
+    const payload = {
+      credential_id,
+      region,
+      node_id,
+      exclude_name_patterns: patternsFromText(syncForm.value.exclude_name_text),
+      exclude_ip_patterns: patternsFromText(syncForm.value.exclude_ip_text),
+    }
     const { data } =
       syncProvider.value === 'aliyun'
         ? await cmdbApi.syncAliyun(payload)
         : await cmdbApi.syncTencent(payload)
+    const skipHint = data.skipped ? `，排除 ${data.skipped}` : ''
     const errHint = data.errors.length ? `，${data.errors.length} 条失败` : ''
     ElMessage.success(
-      `同步完成：拉取 ${data.total_fetched}，新增 ${data.created}，更新 ${data.updated}${errHint}`,
+      `同步完成：拉取 ${data.total_fetched}，新增 ${data.created}，更新 ${data.updated}${skipHint}${errHint}`,
     )
     if (data.errors.length) {
       ElMessageBox.alert(data.errors.slice(0, 10).join('\n'), '同步详情', { type: 'warning' })
@@ -693,8 +723,9 @@ onMounted(async () => {
               {{ SOURCE_LABELS[row.meta?.source || 'manual'] || row.meta?.source || '手动' }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="360" fixed="right">
+          <el-table-column label="操作" width="360" fixed="right" class-name="op-table-actions-col">
             <template #default="{ row }">
+              <div class="op-table-actions">
               <el-button link type="primary" :loading="probeLoading" @click="probeSingleHost(row)">探活</el-button>
               <el-button
                 v-if="canAccessHost"
@@ -718,6 +749,7 @@ onMounted(async () => {
               <el-button v-if="canManage" link type="primary" @click="openMoveDialog([row])">移动</el-button>
               <el-button link type="primary" @click="bindCredential(row)">绑凭证</el-button>
               <el-button v-if="canManage" link type="danger" @click="deleteHost(row)">删除</el-button>
+              </div>
             </template>
           </el-table-column>
         </el-table>
@@ -851,6 +883,22 @@ onMounted(async () => {
         <el-select v-model="syncForm.region" filterable placeholder="选择区域" style="width: 100%">
           <el-option v-for="r in regionOptions" :key="r" :label="r" :value="r" />
         </el-select>
+      </el-form-item>
+      <el-form-item label="排除名称">
+        <el-input
+          v-model="syncForm.exclude_name_text"
+          type="textarea"
+          :rows="3"
+          placeholder="每行一条，支持 * 通配；匹配到的实例名称不会同步"
+        />
+      </el-form-item>
+      <el-form-item label="排除 IP">
+        <el-input
+          v-model="syncForm.exclude_ip_text"
+          type="textarea"
+          :rows="3"
+          placeholder="每行一条，支持 * 通配；匹配内网 IP、公网 IP 或连接地址"
+        />
       </el-form-item>
     </el-form>
     <template #footer>

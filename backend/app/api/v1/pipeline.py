@@ -120,6 +120,11 @@ def _dispatch_pipeline(run_id: int) -> None:
                 db.commit()
         _prune_after_run(db, run_id)
         notify_pipeline_result(run_id)
+        run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
+        if run:
+            from app.services.pipeline_queue_service import dispatch_next_queued_run
+
+            dispatch_next_queued_run(db, run.project_id, run.app_id)
     finally:
         db.close()
 
@@ -206,6 +211,9 @@ def _fail_dispatch(run_id: int, message: str) -> None:
         db.commit()
         release_pipeline_lock(run.project_id, run.app_id)
         notify_pipeline_result(run_id)
+        from app.services.pipeline_queue_service import dispatch_next_queued_run
+
+        dispatch_next_queued_run(db, run.project_id, run.app_id)
     finally:
         db.close()
 
@@ -319,13 +327,24 @@ def recover_stale_pipeline_runs() -> None:
                     PipelineRun.status.in_(("queued", "pending")),
                     PipelineRun.current_step.is_(None),
                 )
+                .order_by(PipelineRun.id.asc())
                 .all()
             )
             if not runs:
                 return
             mode, _ = resolve_pipeline_dispatch_mode(db)
             prefer_celery = mode == "celery"
+            from app.services.pipeline_queue_service import dispatch_next_queued_run
+
+            webhook_apps: set[tuple[int, int]] = set()
             for run in runs:
+                if (getattr(run, "trigger_source", None) or "") == "webhook" and run.status == "queued":
+                    webhook_apps.add((run.project_id, run.app_id))
+            for project_id, app_id in webhook_apps:
+                dispatch_next_queued_run(db, project_id, app_id)
+            for run in runs:
+                if (getattr(run, "trigger_source", None) or "") == "webhook" and run.status == "queued":
+                    continue
                 if mode == "fail":
                     _fail_dispatch(run.id, "启动恢复：Celery 不可用")
                     continue
@@ -391,6 +410,7 @@ def _run_out(db: Session, run: PipelineRun, *, include_logs: bool = False) -> Pi
         "publish_target": getattr(run, "publish_target", None),
         "artifact_type": getattr(run, "artifact_type", None),
         "git_commit_sha": getattr(run, "git_commit_sha", None),
+        "trigger_source": getattr(run, "trigger_source", None) or "manual",
         "resolved_image_ref": getattr(run, "resolved_image_ref", None),
         "artifact_path": getattr(run, "artifact_path", None),
         "rollback_source_run_id": getattr(run, "rollback_source_run_id", None),
@@ -721,6 +741,7 @@ def trigger_pipeline(
         build_id=build_id,
         publish_target=(getattr(env, "publish_target", None) or "remote") if deploy_type == "git" else None,
         status="pending_approval" if needs_approval else "pending",
+        trigger_source="manual",
         triggered_by=user.id,
         logs=(
             f"已提交发布申请，Build #{build_number}，正在发送审批验证码…\n"
@@ -1058,6 +1079,9 @@ def cancel_pipeline(
     db.commit()
     _prune_after_run(db, run_id)
     notify_pipeline_result(run_id)
+    from app.services.pipeline_queue_service import dispatch_next_queued_run
+
+    dispatch_next_queued_run(db, project_id, run.app_id)
     db.refresh(run)
     return _run_detail(db, run)
 

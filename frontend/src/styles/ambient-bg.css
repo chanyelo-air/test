@@ -1,0 +1,24 @@
+/* 装饰层已降级：保留 class 兼容，不再使用 animated aurora */
+
+.op-ambient {
+  display: none;
+}
+
+.op-page-tech {
+  position: relative;
+  z-index: 1;
+}
+
+.op-glass-panel {
+  background: var(--op-surface-solid);
+  border: 1px solid var(--op-border);
+  border-radius: var(--op-radius-lg);
+  box-shadow: var(--op-shadow-soft);
+}
+
+.op-gradient-title {
+  margin: 0;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--op-text);
+}

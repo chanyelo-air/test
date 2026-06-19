@@ -9,6 +9,7 @@ export interface TerminalPendingConnect {
   tab?: TerminalConnectTab
 }
 
+/** 同页跳转时可用 sessionStorage 传递（新窗口请用 URL host_id） */
 export function setTerminalPendingConnect(pending: TerminalPendingConnect): void {
   sessionStorage.setItem(TERMINAL_PENDING_KEY, JSON.stringify(pending))
 }
@@ -30,10 +31,26 @@ export function consumeTerminalPendingConnect(): TerminalPendingConnect | null {
   }
 }
 
-export function openTerminalWindow(options: { hostId?: number; tab?: TerminalConnectTab } = {}) {
-  if (options.hostId) {
-    setTerminalPendingConnect({ hostId: options.hostId, tab: options.tab })
+export function parseTerminalConnectQuery(search: string): TerminalPendingConnect | null {
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+  const hostRaw = params.get('host_id')
+  if (!hostRaw) return null
+  const hostId = Number(hostRaw)
+  if (!Number.isFinite(hostId) || hostId <= 0) return null
+  return {
+    hostId,
+    tab: params.get('tab') === 'sftp' ? 'sftp' : 'terminal',
   }
-  const qs = options.tab === 'sftp' ? '?tab=sftp' : ''
-  window.open(`${window.location.origin}/terminal${qs}`, '_blank', 'noopener')
+}
+
+export function buildTerminalUrl(options: { hostId?: number; tab?: TerminalConnectTab } = {}): string {
+  const params = new URLSearchParams()
+  if (options.hostId) params.set('host_id', String(options.hostId))
+  if (options.tab === 'sftp') params.set('tab', 'sftp')
+  const qs = params.toString()
+  return `${window.location.origin}/terminal${qs ? `?${qs}` : ''}`
+}
+
+export function openTerminalWindow(options: { hostId?: number; tab?: TerminalConnectTab } = {}) {
+  window.open(buildTerminalUrl(options), '_blank', 'noopener')
 }

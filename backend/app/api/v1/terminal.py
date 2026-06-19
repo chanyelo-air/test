@@ -20,6 +20,7 @@ from app.services.terminal_connect_rate_limit import (
     is_terminal_connect_allowed,
     record_terminal_connect,
 )
+from app.services.token_version_service import verify_token_payload_for_user
 from app.services.ssh_host_keys import user_safe_terminal_session_error
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,10 @@ async def _handle_ssh_websocket(websocket: WebSocket, host_id: int):
         )
         if not user:
             await websocket.send_text("\r\n\x1b[31m用户不存在或已禁用。\x1b[0m\r\n")
+            await websocket.close()
+            return
+        if not verify_token_payload_for_user(payload, user):
+            await websocket.send_text("\r\n\x1b[31m登录状态已失效，请重新登录。\x1b[0m\r\n")
             await websocket.close()
             return
         if not auth_engine.has_func_permission(user, "terminal:connect"):

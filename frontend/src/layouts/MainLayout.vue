@@ -292,7 +292,9 @@ function timeAgo(dateStr: string): string {
         </div>
       </el-header>
       <el-main class="main">
-        <router-view :key="viewKey" />
+        <div class="main-inner">
+          <router-view :key="viewKey" />
+        </div>
       </el-main>
     </el-container>
   </el-container>
@@ -309,17 +311,16 @@ function timeAgo(dateStr: string): string {
   display: flex;
   flex-direction: column;
   border-right: 1px solid rgba(255, 255, 255, 0.06);
-  transition: width 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: width 0.25s ease;
   overflow: hidden;
-  position: relative;
 }
 
 .logo {
-  height: 60px;
+  height: 64px;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 14px;
+  padding: 0 16px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
   flex-shrink: 0;
   overflow: hidden;
@@ -334,15 +335,14 @@ function timeAgo(dateStr: string): string {
 .logo-mark {
   width: 36px;
   height: 36px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, var(--op-primary), var(--op-primary-light));
+  border-radius: 8px;
+  background: var(--op-primary);
   color: #fff;
   font-size: 13px;
-  font-weight: 800;
+  font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
-  letter-spacing: -0.5px;
   overflow: hidden;
   flex-shrink: 0;
 }
@@ -365,16 +365,19 @@ function timeAgo(dateStr: string): string {
   color: #fff;
   font-size: 15px;
   font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .logo-sub {
-  color: var(--op-text-muted);
+  color: #94a3b8;
   font-size: 11px;
   margin-top: 2px;
 }
 
 .menu-scroll {
   flex: 1;
+  position: relative;
+  z-index: 1;
 }
 
 .menu {
@@ -388,16 +391,19 @@ function timeAgo(dateStr: string): string {
 
 .menu :deep(.el-menu-item),
 .menu :deep(.el-sub-menu__title) {
-  border-radius: 8px;
+  border-radius: 10px;
   margin-bottom: 2px;
   height: 44px;
   line-height: 44px;
+  font-weight: 500;
+  transition: background 0.3s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .menu :deep(.el-menu-item.is-active) {
   background: var(--op-sidebar-active) !important;
-  color: #fff !important;
+  color: #ffffff !important;
   font-weight: 600;
+  box-shadow: inset 3px 0 0 var(--op-primary-light);
 }
 
 .menu :deep(.el-menu-item:hover),
@@ -415,7 +421,7 @@ function timeAgo(dateStr: string): string {
   display: flex;
   justify-content: center;
   padding: 8px 0;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .collapse-btn {
@@ -455,14 +461,15 @@ function timeAgo(dateStr: string): string {
 }
 
 .header {
-  height: 60px;
+  height: 56px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 24px;
-  background: var(--op-surface);
+  background: var(--op-surface-solid);
   border-bottom: 1px solid var(--op-border);
-  box-shadow: var(--op-shadow);
+  position: relative;
+  z-index: 2;
 }
 
 .header-left {
@@ -475,8 +482,8 @@ function timeAgo(dateStr: string): string {
 
 .page-title {
   margin: 0;
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 16px;
+  font-weight: 600;
   color: var(--op-text);
   white-space: nowrap;
 }
@@ -489,23 +496,25 @@ function timeAgo(dateStr: string): string {
 }
 
 .theme-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   border: 1px solid var(--op-border);
-  background: transparent;
+  background: var(--op-surface-muted);
   color: var(--op-text-secondary);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 16px;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: all 0.3s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .theme-btn:hover {
-  background: var(--op-bg);
-  color: var(--op-text);
+  background: var(--op-surface);
+  border-color: var(--op-primary-light);
+  color: var(--op-primary);
+  box-shadow: var(--op-shadow-soft);
 }
 
 .user-chip {
@@ -513,28 +522,29 @@ function timeAgo(dateStr: string): string {
   align-items: center;
   gap: 8px;
   padding: 4px 12px 4px 4px;
-  background: var(--op-bg);
-  border-radius: 24px;
+  background: var(--op-surface-muted);
+  border-radius: 999px;
   border: 1px solid var(--op-border);
 }
 
 .user-chip-clickable {
   cursor: pointer;
-  transition: border-color 0.15s ease;
+  transition: border-color 0.3s cubic-bezier(0.32, 0.72, 0, 1), box-shadow 0.3s cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .user-chip-clickable:hover {
-  border-color: var(--el-color-primary-light-5);
+  border-color: var(--op-primary-light);
+  box-shadow: var(--op-shadow-soft);
 }
 
 .user-avatar {
   width: 28px;
   height: 28px;
   border-radius: 50%;
-  background: linear-gradient(135deg, var(--op-primary), #6366f1);
+  background: var(--op-primary);
   color: #fff;
   font-size: 12px;
-  font-weight: 700;
+  font-weight: 600;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -547,9 +557,16 @@ function timeAgo(dateStr: string): string {
 }
 
 .main {
-  padding: 20px 24px 24px;
-  background: var(--op-bg);
+  position: relative;
+  padding: var(--op-layout-padding, 24px);
+  background: transparent;
   overflow: auto;
+}
+
+.main-inner {
+  position: relative;
+  z-index: 1;
+  min-height: 100%;
 }
 
 /* Fix collapsed sub-menu popup styling */
@@ -576,22 +593,25 @@ function timeAgo(dateStr: string): string {
 
 /* 通知中心 */
 .bell-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
   border: 1px solid var(--op-border);
-  background: transparent;
+  background: var(--op-surface-muted);
   color: var(--op-text-secondary);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
   font-size: 16px;
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: all 0.3s cubic-bezier(0.32, 0.72, 0, 1);
 }
+
 .bell-btn:hover {
-  background: var(--op-bg);
-  color: var(--op-text);
+  background: var(--op-surface);
+  border-color: var(--op-primary-light);
+  color: var(--op-primary);
+  box-shadow: var(--op-shadow-soft);
 }
 .notification-panel {
   font-size: 13px;

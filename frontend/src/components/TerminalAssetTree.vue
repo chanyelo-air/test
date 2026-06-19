@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Folder, Monitor, Refresh, Search } from '@element-plus/icons-vue'
 import { cmdbApi, terminalApi } from '@/api'
@@ -27,6 +27,18 @@ const keyword = ref('')
 const treeRef = ref()
 const treeData = ref<TreeNode[]>([])
 const hostMap = ref<Map<number, TerminalHost>>(new Map())
+const expandedKeys = ref<string[]>([])
+
+let readyResolve: (() => void) | null = null
+let readyPromise = Promise.resolve()
+
+function resetReadyPromise() {
+  readyPromise = new Promise<void>((resolve) => {
+    readyResolve = resolve
+  })
+}
+
+resetReadyPromise()
 
 function toTerminalHost(h: TerminalHost): TerminalHost {
   return {
@@ -64,8 +76,31 @@ function attachHosts(nodes: any[], hostsByNode: Map<number, TerminalHost[]>): Tr
   return result
 }
 
+function findPathToHost(nodes: TreeNode[], hostId: number, path: TreeNode[] = []): TreeNode[] | null {
+  for (const node of nodes) {
+    const current = [...path, node]
+    if (node.type === 'host' && node.host?.id === hostId) return current
+    if (node.children?.length) {
+      const found = findPathToHost(node.children, hostId, current)
+      if (found) return found
+    }
+  }
+  return null
+}
+
+function revealHost(hostId: number): boolean {
+  const path = findPathToHost(treeData.value, hostId)
+  if (!path) return false
+  expandedKeys.value = path.filter((node) => node.type === 'node').map((node) => node.id)
+  nextTick(() => {
+    treeRef.value?.setCurrentKey?.(`host-${hostId}`)
+  })
+  return true
+}
+
 async function loadTree() {
   loading.value = true
+  resetReadyPromise()
   try {
     const [{ data: nodes }, { data: hosts }] = await Promise.all([cmdbApi.tree(), terminalApi.hosts()])
     const connectable = hosts
@@ -105,6 +140,8 @@ async function loadTree() {
     ElMessage.error(err?.response?.data?.detail || '加载资产树失败')
   } finally {
     loading.value = false
+    readyResolve?.()
+    readyResolve = null
   }
 }
 
@@ -144,13 +181,18 @@ function isActive(data: TreeNode) {
 watch(
   () => props.activeHostId,
   (id) => {
-    if (id) treeRef.value?.setCurrentKey?.(`host-${id}`)
+    if (id) revealHost(id)
   },
 )
 
 onMounted(loadTree)
 
-defineExpose({ reload: loadTree, getHost: (id: number) => hostMap.value.get(id) })
+defineExpose({
+  reload: loadTree,
+  getHost: (id: number) => hostMap.value.get(id),
+  revealHost,
+  whenReady: () => readyPromise,
+})
 </script>
 
 <template>
@@ -165,9 +207,9 @@ defineExpose({ reload: loadTree, getHost: (id: number) => hostMap.value.get(id) 
     <el-scrollbar v-loading="loading" class="asset-tree-scroll">
       <el-tree
         ref="treeRef"
+        v-model:expanded-keys="expandedKeys"
         :data="displayTree"
         node-key="id"
-        default-expand-all
         highlight-current
         :expand-on-click-node="false"
         @node-click="onNodeClick"
@@ -196,8 +238,8 @@ defineExpose({ reload: loadTree, getHost: (id: number) => hostMap.value.get(id) 
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #fff;
-  border-right: 1px solid #e4e7ed;
+  background: var(--op-surface-solid);
+  border-right: 1px solid var(--op-border);
 }
 
 .asset-tree-header {
@@ -211,7 +253,7 @@ defineExpose({ reload: loadTree, getHost: (id: number) => hostMap.value.get(id) 
 .asset-tree-title {
   font-size: 14px;
   font-weight: 600;
-  color: #303133;
+  color: var(--op-text);
 }
 
 .asset-tree-search {
@@ -241,13 +283,13 @@ defineExpose({ reload: loadTree, getHost: (id: number) => hostMap.value.get(id) 
 }
 
 .tree-node.active .tree-label {
-  color: #2563eb;
+  color: var(--op-primary);
   font-weight: 600;
 }
 
 .tree-icon {
   flex-shrink: 0;
-  color: #909399;
+  color: var(--op-text-muted);
 }
 
 .tree-label {
@@ -259,7 +301,7 @@ defineExpose({ reload: loadTree, getHost: (id: number) => hostMap.value.get(id) 
 .tree-addr {
   flex-shrink: 0;
   font-size: 11px;
-  color: #a8abb2;
+  color: var(--op-text-muted);
   font-family: Consolas, monospace;
 }
 
@@ -278,6 +320,6 @@ defineExpose({ reload: loadTree, getHost: (id: number) => hostMap.value.get(id) 
 }
 
 .asset-tree :deep(.el-tree-node.is-current > .el-tree-node__content) {
-  background: #ecf5ff;
+  background: var(--el-color-primary-light-9);
 }
 </style>

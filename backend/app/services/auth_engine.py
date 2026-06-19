@@ -4,6 +4,7 @@ from app.services.asset_grants import action_matches as _action_matches, load_gr
 from app.models import (
     App,
     CmdbNode,
+    DatabaseInstance,
     GrantTargetType,
     Host,
     JobTemplate,
@@ -54,6 +55,8 @@ class AuthEngine:
                 matched = True
             elif target_type == GrantTargetType.JOB and grant.target_job_id == target_id:
                 matched = True
+            elif target_type == GrantTargetType.DATABASE and grant.target_database_id == target_id:
+                matched = True
             if matched:
                 actions.update(grant.allow_actions or [])
         return actions
@@ -80,6 +83,10 @@ class AuthEngine:
             elif grant.target_type == GrantTargetType.JOB and grant.target_job_id:
                 job = db.query(JobTemplate).filter(JobTemplate.id == grant.target_job_id).first()
                 if job and job.project_id == project_id:
+                    return True
+            elif grant.target_type == GrantTargetType.DATABASE and grant.target_database_id:
+                db_inst = db.query(DatabaseInstance).filter(DatabaseInstance.id == grant.target_database_id).first()
+                if db_inst and db_inst.project_id == project_id:
                     return True
         return False
 
@@ -125,6 +132,10 @@ class AuthEngine:
                 job = db.query(JobTemplate).filter(JobTemplate.id == grant.target_job_id).first()
                 if job and job.project_id:
                     ids.add(job.project_id)
+            elif grant.target_type == GrantTargetType.DATABASE and grant.target_database_id:
+                db_inst = db.query(DatabaseInstance).filter(DatabaseInstance.id == grant.target_database_id).first()
+                if db_inst and db_inst.project_id:
+                    ids.add(db_inst.project_id)
         return ids
 
     def can_access_host(self, db: Session, user, host_id: int, action: str) -> bool:
@@ -133,8 +144,6 @@ class AuthEngine:
         host = db.query(Host).filter(Host.id == host_id).first()
         if not host:
             return False
-        if self._is_project_member(db, user, host.project_id):
-            return True
         grants = self._load_grants(db, user)
         host_actions = self._grant_actions(grants, GrantTargetType.HOST, host_id)
         if _action_matches(host_actions, action):
@@ -249,6 +258,51 @@ class AuthEngine:
     def can_access_job(self, db: Session, user, job_id: int, action: str = "access") -> bool:
         return self.has_job_scope(db, user, job_id)
 
+    def can_access_database(self, db: Session, user, instance_id: int, action: str = "view") -> bool:
+        if user.is_superuser:
+            return True
+        inst = db.query(DatabaseInstance).filter(DatabaseInstance.id == instance_id).first()
+        if not inst:
+            return False
+        grants = self._load_grants(db, user)
+        db_actions = self._grant_actions(grants, GrantTargetType.DATABASE, instance_id)
+        if _action_matches(db_actions, action):
+            return True
+        project_actions = self._project_grant_actions(grants, inst.project_id)
+        return _action_matches(project_actions, action)
+
+    def has_full_project_database_access(self, db: Session, user, project_id: int) -> bool:
+        if user.is_superuser:
+            return True
+        if self._is_project_member(db, user, project_id):
+            return True
+        grants = self._load_grants(db, user)
+        project_actions = self._project_grant_actions(grants, project_id)
+        return bool(project_actions) and _action_matches(project_actions, "access")
+
+    def can_view_database(self, db: Session, user, instance_id: int) -> bool:
+        return self.can_access_database(db, user, instance_id, "view")
+
+    def can_query_database(self, db: Session, user, instance_id: int) -> bool:
+        return self.can_access_database(db, user, instance_id, "query")
+
+    def can_edit_database(self, db: Session, user, instance_id: int) -> bool:
+        return self.can_access_database(db, user, instance_id, "edit")
+
+    def can_manage_database_instance(self, db: Session, user, instance_id: int) -> bool:
+        return self.can_access_database(db, user, instance_id, "manage")
+
+    def filter_databases_for_user(
+        self,
+        db: Session,
+        user,
+        instances: list[DatabaseInstance],
+        project_id: int,
+    ) -> list[DatabaseInstance]:
+        if self.has_full_project_database_access(db, user, project_id):
+            return instances
+        return [i for i in instances if self.can_view_database(db, user, i.id)]
+
     def triple_check(
         self,
         db: Session,
@@ -260,6 +314,8 @@ class AuthEngine:
         project_id: int | None = None,
         app_id: int | None = None,
         job_id: int | None = None,
+        database_id: int | None = None,
+        database_action: str | None = None,
         app_action: str | None = None,
         job_action: str | None = None,
     ) -> tuple[bool, str]:
@@ -271,6 +327,8 @@ class AuthEngine:
             return False, "无权操作该应用"
         if job_id and job_action and not self.can_access_job(db, user, job_id, job_action):
             return False, "无权操作该批量作业"
+        if database_id and database_action and not self.can_access_database(db, user, database_id, database_action):
+            return False, "无权操作该数据库实例"
         if project_id is not None and not self.can_access_project(db, user, project_id, "access"):
             return False, "无权访问该项目"
         return True, ""

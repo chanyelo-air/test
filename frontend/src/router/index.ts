@@ -42,6 +42,18 @@ const router = createRouter({
 
     {
 
+      path: '/database/console/:id',
+
+      name: 'database-console',
+
+      component: () => import('@/views/database/DatabaseConsole.vue'),
+
+      meta: { standalone: true },
+
+    },
+
+    {
+
       path: '/',
 
       component: () => import('@/layouts/MainLayout.vue'),
@@ -83,7 +95,10 @@ const router = createRouter({
         { path: 'system/asset-grants', name: 'system-asset-grants', component: () => import('@/views/system/AssetGrantsView.vue') },
 
         { path: 'tickets/access-requests', name: 'tickets-access-requests', component: () => import('@/views/tickets/AccessRequestsView.vue') },
+        { path: 'tickets/sql-requests', name: 'tickets-sql-requests', component: () => import('@/views/tickets/SqlRequestsView.vue') },
         { path: 'system/access-requests', redirect: '/tickets/access-requests' },
+
+        { path: 'database/instances', name: 'database-instances', component: () => import('@/views/database/DatabaseList.vue') },
 
         { path: 'system/audit-logs', name: 'system-audit-logs', component: () => import('@/views/system/AuditLogsView.vue') },
 
@@ -94,6 +109,8 @@ const router = createRouter({
         { path: 'security/sessions', name: 'security-sessions', component: () => import('@/views/security/SessionRecordingsView.vue') },
 
         { path: 'security/dangerous-rules', name: 'security-dangerous-rules', component: () => import('@/views/security/DangerousRulesView.vue') },
+
+        { path: 'security/sql-audit', name: 'security-sql-audit', component: () => import('@/views/security/SqlAuditView.vue') },
 
 
         { path: 'ops/terminal', redirect: '/terminal' },
@@ -169,7 +186,10 @@ router.beforeEach(async (to, from) => {
         return '/login'
       }
       const allowed = auth.allowedMenuPaths
-      if (!allowed.includes(to.path)) {
+      // 精确匹配，或子页面路径匹配（/database/console/123 → /database 组）
+      const isAllowed = allowed.includes(to.path) ||
+        allowed.some((p: string) => p !== '/' && to.path.startsWith(p + '/'))
+      if (!isAllowed) {
         return allowed.length ? allowed[0] : '/login'
       }
     }

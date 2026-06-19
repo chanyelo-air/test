@@ -1003,7 +1003,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="pipeline-filters">
+  <div class="pipeline-page">
+  <div class="pipeline-filters op-glass-panel">
     <span class="filter-label">环境</span>
     <el-select
       :model-value="selectedEnvName"
@@ -1054,7 +1055,7 @@ onUnmounted(() => {
     </el-select>
   </div>
 
-  <el-card v-loading="loading" class="main-card" shadow="never">
+  <el-card v-loading="loading" class="main-card op-glass-panel" shadow="never">
     <div class="page-toolbar">
       <div class="toolbar-left">
         <template v-if="activeEnvGroup">
@@ -1463,18 +1464,22 @@ onUnmounted(() => {
       </div>
     </div>
   </el-drawer>
+  </div>
 </template>
 
 <style scoped>
+.pipeline-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 .pipeline-filters {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-bottom: 14px;
-  padding: 10px 14px;
-  border-radius: 8px;
-  background: var(--el-bg-color);
-  border: 1px solid var(--el-border-color-lighter);
+  margin-bottom: 0;
+  padding: 14px 18px;
 }
 .filter-label {
   font-size: 13px;
@@ -1496,11 +1501,13 @@ onUnmounted(() => {
   color: var(--el-text-color-secondary);
 }
 .main-card {
-  border-radius: 10px;
-  border: 1px solid var(--el-border-color-lighter);
+  border-radius: var(--op-radius-xl, 18px);
+  border: none;
+  background: transparent;
 }
+
 .main-card :deep(.el-card__body) {
-  padding: 16px;
+  padding: 20px;
 }
 .page-toolbar {
   display: flex;
@@ -1509,8 +1516,8 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 12px;
   margin-bottom: 16px;
-  padding-bottom: 14px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--op-border);
 }
 .toolbar-left {
   display: flex;
@@ -1523,9 +1530,8 @@ onUnmounted(() => {
 }
 .toolbar-title {
   margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
+  font-size: 20px;
+  font-weight: 800;
 }
 .toolbar-sub {
   margin: 4px 0 0;
@@ -1630,9 +1636,10 @@ onUnmounted(() => {
 }
 .run-summary {
   padding: 16px;
-  border: 1px solid var(--el-border-color-lighter);
-  border-radius: 10px;
-  background: var(--el-fill-color-light);
+  border: 1px solid var(--op-border);
+  border-radius: var(--op-radius-lg);
+  background: var(--op-glass-bg);
+  backdrop-filter: blur(12px);
 }
 .run-summary-top {
   display: flex;
@@ -1705,10 +1712,12 @@ onUnmounted(() => {
 .step-bar {
   display: flex;
   align-items: flex-start;
-  padding: 14px 8px;
-  border-radius: 10px;
-  background: var(--el-fill-color-light);
-  border: 1px solid var(--el-border-color-lighter);
+  gap: 4px;
+  padding: 20px 16px 16px;
+  border-radius: var(--op-radius-lg);
+  background: var(--op-glass-bg);
+  border: 1px solid var(--op-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5);
 }
 .step-bar-item {
   flex: 1;
@@ -1734,6 +1743,10 @@ onUnmounted(() => {
 .step-bar-item.is-process .step-bar-line--left {
   background: var(--el-color-success);
 }
+.step-bar-item.is-error .step-bar-line,
+.step-bar-item.is-error .step-bar-line--left {
+  background: var(--el-color-danger);
+}
 .step-bar-dot {
   flex-shrink: 0;
   width: 28px;
@@ -1753,11 +1766,13 @@ onUnmounted(() => {
   border-color: var(--el-color-success);
   background: var(--el-color-success);
   color: #fff;
+  box-shadow: 0 0 12px rgba(5, 150, 105, 0.35);
 }
 .step-bar-item.is-process .step-bar-dot {
-  border-color: var(--el-color-warning);
-  background: var(--el-bg-color);
-  color: var(--el-color-warning);
+  border-color: var(--op-orange);
+  background: var(--op-surface);
+  color: var(--op-orange);
+  box-shadow: 0 0 12px var(--op-orange-glow);
 }
 .step-bar-item.is-error .step-bar-dot {
   border-color: var(--el-color-danger);
@@ -1768,7 +1783,7 @@ onUnmounted(() => {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: var(--el-color-warning);
+  background: var(--op-orange);
   animation: step-pulse 1.2s ease-in-out infinite;
 }
 @keyframes step-pulse {
@@ -1776,18 +1791,22 @@ onUnmounted(() => {
   50% { transform: scale(1.1); opacity: 1; }
 }
 .step-bar-label {
-  margin-top: 8px;
-  font-size: 13px;
+  margin-top: 10px;
+  font-size: 12px;
   color: var(--el-text-color-regular);
   text-align: center;
   white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
 }
 .step-bar-item.is-success .step-bar-label {
   color: var(--el-color-success);
-  font-weight: 500;
+  font-weight: 600;
 }
 .step-bar-item.is-process .step-bar-label {
-  color: var(--el-color-warning);
+  color: var(--op-orange);
   font-weight: 600;
 }
 .step-bar-item.is-error .step-bar-label {

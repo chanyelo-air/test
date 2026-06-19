@@ -103,7 +103,9 @@ def create_asset_grants_batch(
             target_host_ids=body.target_host_ids,
             target_app_ids=body.target_app_ids,
             target_job_ids=body.target_job_ids,
+            target_database_ids=body.target_database_ids,
             allow_actions=body.allow_actions,
+            database_allow_actions=body.database_allow_actions,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -120,7 +122,9 @@ def create_asset_grants_batch(
             "target_host_ids": body.target_host_ids,
             "target_app_ids": body.target_app_ids,
             "target_job_ids": body.target_job_ids,
+            "target_database_ids": body.target_database_ids,
             "allow_actions": body.allow_actions,
+            "database_allow_actions": body.database_allow_actions,
         },
         project_id=project_id,
     )
@@ -143,6 +147,7 @@ def create_asset_grant(
             target_host_id=body.target_host_id,
             target_app_id=body.target_app_id,
             target_job_id=body.target_job_id,
+            target_database_id=body.target_database_id,
             allow_actions=body.allow_actions,
         )
     except ValueError as exc:
@@ -157,6 +162,7 @@ def create_asset_grant(
         target_host_id=body.target_host_id,
         target_app_id=body.target_app_id,
         target_job_id=body.target_job_id,
+        target_database_id=body.target_database_id,
         allow_actions=actions,
     )
     db.add(grant)

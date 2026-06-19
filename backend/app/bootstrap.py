@@ -24,9 +24,9 @@ def run_bootstrap() -> None:
     db = SessionLocal()
     try:
         seed_database(db)
-        from app.services.job_template_marketplace import seed_marketplace_defaults
+        from app.services.job_template_marketplace import ensure_marketplace_defaults
 
-        if seed_marketplace_defaults(db):
+        if ensure_marketplace_defaults(db):
             db.commit()
         from app.services.retention import prune_all_retention
         from app.services.terminal_guard import seed_default_rules

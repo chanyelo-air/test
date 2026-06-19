@@ -12,11 +12,35 @@ logger = logging.getLogger(__name__)
 _WEAK_JWT = frozenset({"change-me-jwt", "change-me-jwt-secret-key", "change-me"})
 _WEAK_AES = frozenset({"change-me-32-byte-key-for-aes!!", "change-me-32-byte-base64-or-hex-key"})
 _WEAK_APP = frozenset({"change-me", "change-me-to-a-long-random-string-in-production"})
+_WEAK_ADMIN_PASSWORDS = frozenset({
+    "admin", "admin123", "password", "123456", "12345678", "changeme", "root", "test",
+})
 
 
 def _is_placeholder(value: str) -> bool:
     upper = value.upper()
     return upper.startswith("CHANGE_ME") or upper.startswith("CHANGEME")
+
+
+def _is_weak_password(value: str, *, min_len: int = 12) -> bool:
+    v = (value or "").strip()
+    if len(v) < min_len:
+        return True
+    return v.lower() in _WEAK_ADMIN_PASSWORDS or _is_placeholder(v)
+
+
+def _production_redis_available() -> bool:
+    try:
+        from app.core.database import SessionLocal
+        from app.services.redis_lock import _get_redis
+        from app.services.system_settings_service import redis_configured
+
+        with SessionLocal() as db:
+            if not redis_configured(db):
+                return False
+            return _get_redis() is not None
+    except Exception:
+        return False
 
 
 def validate_production_secrets() -> None:
@@ -41,8 +65,14 @@ def validate_production_secrets() -> None:
         or len(settings.secret_key) < 32
     ):
         errors.append("SECRET_KEY 过弱或未配置")
+    if _is_weak_password(settings.default_admin_password):
+        errors.append("DEFAULT_ADMIN_PASSWORD 过弱（生产环境至少 12 字符强密码）")
     if not resolve_cookie_secure():
         errors.append("COOKIE_SECURE 在生产环境必须为 true（HTTPS 部署）")
+    if not _production_redis_available():
+        errors.append(
+            "REDIS_URL 未配置或不可达（生产环境需 Redis：登录限速/验证码/查询限流依赖共享存储）"
+        )
     if errors:
         hint = "（docker compose 请把密钥写在项目根目录 .env，不是 backend/.env）"
         raise RuntimeError("生产环境安全配置不合格: " + "; ".join(errors) + hint)

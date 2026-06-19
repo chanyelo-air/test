@@ -83,6 +83,19 @@ def _path_with_query(parsed) -> str:
     return path
 
 
+def check_database_host(host: str, port: int) -> None:
+    """校验数据库主机地址是否安全（仅拦回环/链路本地，允许内网）。"""
+    if _hostname_blocked(host):
+        raise UnsafeUrlError("禁止使用本地回环主机名")
+    try:
+        ips = _resolve_host_ips(host, port)
+        for ip in ips:
+            if ip.is_loopback or ip.is_link_local:
+                raise UnsafeUrlError("禁止访问回环或链路本地地址")
+    except socket.gaierror:
+        raise UnsafeUrlError(f"无法解析主机地址: {host}") from None
+
+
 def resolve_safe_webhook_target(url: str) -> SafeWebhookTarget:
     """解析并校验 Webhook URL，返回用于固定 IP 连接的目标信息。"""
     raw = (url or "").strip()

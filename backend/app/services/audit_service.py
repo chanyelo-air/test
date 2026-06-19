@@ -12,6 +12,7 @@ from app.services.system_settings_service import SECRET_KEYS
 
 ACTION_LABELS: dict[str, str] = {
     "auth:login": "用户登录",
+    "auth:login_failed": "登录失败",
     "auth:logout": "用户退出",
     "auth:profile_update": "更新个人资料",
     "auth:password_change": "修改密码",
@@ -75,6 +76,16 @@ ACTION_LABELS: dict[str, str] = {
     "app_env:update": "更新任务环境",
     "app_env:copy": "复制任务环境",
     "app_env:delete": "删除任务环境",
+    "database:create": "创建数据库实例",
+    "database:update": "更新数据库实例",
+    "database:move": "移动数据库实例",
+    "database:delete": "删除数据库实例",
+    "database:probe": "测试数据库连接",
+    "database:query": "执行 SQL 查询",
+    "sql_ticket:submit": "提交 SQL 工单",
+    "sql_ticket:approve": "审批 SQL 工单",
+    "sql_ticket:reject": "驳回 SQL 工单",
+    "sql_ticket:execute": "执行 SQL 工单",
 }
 
 _SENSITIVE_DETAIL_KEYS = frozenset(

@@ -27,6 +27,8 @@ CATEGORY_LABELS: dict[str, str] = {
     "docker": "Docker",
     "network": "网络",
     "service": "服务",
+    "security": "安全",
+    "database": "数据库",
 }
 
 
@@ -306,6 +308,539 @@ echo "=== journal ERR 最近 20 条 ==="
 journalctl -p err -n 20 --no-pager 2>/dev/null || echo "journalctl 不可用"
 """,
     ),
+    MarketplaceTemplate(
+        key="inspect-system-info",
+        name="系统基础信息",
+        category="inspect",
+        category_label="巡检",
+        description="内核、发行版、运行时间与最后启动时间",
+        timeout_seconds=60,
+        tags=("linux", "巡检"),
+        script="""#!/bin/bash
+echo "=== 内核 ==="
+uname -a
+echo
+echo "=== 发行版 ==="
+cat /etc/os-release 2>/dev/null | head -n 6 || lsb_release -a 2>/dev/null || echo "未知"
+echo
+echo "=== 运行时间 ==="
+uptime
+echo
+if command -v systemd-analyze >/dev/null 2>&1; then
+  echo "=== 启动耗时 ==="
+  systemd-analyze time 2>/dev/null || true
+fi
+""",
+    ),
+    MarketplaceTemplate(
+        key="inspect-memory-detail",
+        name="内存与 Swap 详情",
+        category="inspect",
+        category_label="巡检",
+        description="查看内存、Swap 与 /proc/meminfo 关键指标",
+        timeout_seconds=60,
+        tags=("linux", "内存"),
+        script="""#!/bin/bash
+echo "=== free -h ==="
+free -h
+echo
+echo "=== meminfo 摘要 ==="
+grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null || true
+echo
+echo "=== vmstat ==="
+vmstat -s 2>/dev/null | head -n 12 || echo "vmstat 不可用"
+""",
+    ),
+    MarketplaceTemplate(
+        key="inspect-inode-pressure",
+        name="Inode 高占用分区",
+        category="inspect",
+        category_label="巡检",
+        description="列出 inode 使用率超过 80% 的文件系统",
+        timeout_seconds=60,
+        tags=("linux", "磁盘"),
+        script="""#!/bin/bash
+echo "=== Inode 使用率 > 80% ==="
+df -iP | awk 'NR==1 {print; next} {gsub(/%/,"",$5); if ($5+0 >= 80) print}'
+count=$(df -iP | awk 'NR>1 {gsub(/%/,"",$5); if ($5+0 >= 80) c++} END {print c+0}')
+echo
+echo "共 ${count} 个分区 inode 偏高"
+""",
+    ),
+    MarketplaceTemplate(
+        key="inspect-crontab",
+        name="定时任务清单",
+        category="inspect",
+        category_label="巡检",
+        description="列出 root crontab 与 /etc/cron.* 配置",
+        timeout_seconds=60,
+        tags=("linux", "cron"),
+        script="""#!/bin/bash
+echo "=== root crontab ==="
+crontab -l -u root 2>/dev/null || echo "(空或无权限)"
+echo
+for d in /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly; do
+  if [ -d "$d" ]; then
+    echo "=== $d ==="
+    ls -la "$d" 2>/dev/null | head -n 20
+    echo
+  fi
+done
+""",
+    ),
+    MarketplaceTemplate(
+        key="inspect-open-files",
+        name="文件句柄与连接",
+        category="inspect",
+        category_label="巡检",
+        description="查看 ulimit、系统级 fd 使用与 TCP 连接数",
+        timeout_seconds=60,
+        tags=("linux", "资源"),
+        script="""#!/bin/bash
+echo "=== ulimit -n ==="
+ulimit -n
+echo
+echo "=== 系统 fd 使用 ==="
+if [ -r /proc/sys/fs/file-nr ]; then
+  read -r allocated unused max < /proc/sys/fs/file-nr
+  echo "allocated=$allocated max=$max"
+fi
+echo
+echo "=== TCP 连接统计 ==="
+ss -s 2>/dev/null || netstat -s 2>/dev/null | head -n 15
+""",
+    ),
+    MarketplaceTemplate(
+        key="inspect-oom-events",
+        name="OOM 事件排查",
+        category="inspect",
+        category_label="巡检",
+        description="检索 dmesg / journal 中的 OOM 相关记录",
+        timeout_seconds=90,
+        tags=("linux", "内存", "告警"),
+        script="""#!/bin/bash
+echo "=== dmesg OOM ==="
+dmesg -T 2>/dev/null | grep -i 'out of memory' | tail -n 15 || dmesg | grep -i 'out of memory' | tail -n 15 || echo "无 OOM 记录"
+echo
+echo "=== journal OOM ==="
+journalctl -k --no-pager 2>/dev/null | grep -i 'out of memory' | tail -n 10 || echo "journal 不可用"
+""",
+    ),
+    MarketplaceTemplate(
+        key="inspect-disk-io",
+        name="磁盘 IO 等待",
+        category="inspect",
+        category_label="巡检",
+        description="iostat 查看磁盘利用率与 await（需 sysstat）",
+        timeout_seconds=90,
+        tags=("linux", "磁盘", "性能"),
+        script="""#!/bin/bash
+if ! command -v iostat >/dev/null 2>&1; then
+  echo "未安装 sysstat (iostat)"
+  exit 1
+fi
+echo "=== 磁盘 IO (3 次采样) ==="
+iostat -xz 1 3
+""",
+    ),
+    MarketplaceTemplate(
+        key="maintain-yum-cache",
+        name="清理 YUM/DNF 缓存",
+        category="maintain",
+        category_label="维护",
+        description="清理包管理器缓存并显示释放空间",
+        timeout_seconds=180,
+        tags=("linux", "清理", "yum"),
+        script="""#!/bin/bash
+set -e
+if command -v dnf >/dev/null 2>&1; then
+  echo "=== dnf clean all ==="
+  dnf clean all
+elif command -v yum >/dev/null 2>&1; then
+  echo "=== yum clean all ==="
+  yum clean all
+else
+  echo "非 RHEL/CentOS 系或未安装 yum/dnf"
+  exit 1
+fi
+echo "完成"
+""",
+    ),
+    MarketplaceTemplate(
+        key="maintain-apt-cache",
+        name="清理 APT 缓存",
+        category="maintain",
+        category_label="维护",
+        description="apt-get clean 与 autoremove（Debian/Ubuntu）",
+        timeout_seconds=300,
+        tags=("linux", "清理", "apt"),
+        script="""#!/bin/bash
+set -e
+if ! command -v apt-get >/dev/null 2>&1; then
+  echo "非 Debian/Ubuntu 或未安装 apt"
+  exit 1
+fi
+echo "=== apt-get clean ==="
+apt-get clean
+echo
+echo "=== apt-get autoremove -y ==="
+apt-get autoremove -y
+echo "完成"
+""",
+    ),
+    MarketplaceTemplate(
+        key="maintain-restart-failed-units",
+        name="重启失败 systemd 单元",
+        category="maintain",
+        category_label="维护",
+        description="列出 failed 单元并尝试 restart（需 root）",
+        timeout_seconds=300,
+        tags=("systemd", "恢复"),
+        script="""#!/bin/bash
+set -e
+if ! command -v systemctl >/dev/null 2>&1; then
+  echo "非 systemd 系统"
+  exit 0
+fi
+failed=$(systemctl --failed --no-legend --no-pager | awk '{print $1}')
+if [ -z "$failed" ]; then
+  echo "无 failed 单元"
+  exit 0
+fi
+echo "=== failed 单元 ==="
+systemctl --failed --no-pager
+echo
+for unit in $failed; do
+  echo "restarting $unit ..."
+  systemctl restart "$unit" || echo "restart failed: $unit"
+done
+echo "完成"
+""",
+    ),
+    MarketplaceTemplate(
+        key="docker-unhealthy",
+        name="Docker 不健康容器",
+        category="docker",
+        category_label="Docker",
+        description="列出 health=unhealthy 的容器",
+        timeout_seconds=120,
+        tags=("docker", "巡检"),
+        script="""#!/bin/bash
+set -e
+ids=$(docker ps -q -f health=unhealthy 2>/dev/null || true)
+if [ -z "$ids" ]; then
+  echo "无 unhealthy 容器"
+  exit 0
+fi
+docker ps -f health=unhealthy --format 'table {{.Names}}\\t{{.Status}}\\t{{.Image}}'
+""",
+    ),
+    MarketplaceTemplate(
+        key="docker-images-top",
+        name="Docker 镜像占用 Top",
+        category="docker",
+        category_label="Docker",
+        description="按体积列出镜像（前 15）",
+        timeout_seconds=120,
+        tags=("docker", "磁盘"),
+        script="""#!/bin/bash
+set -e
+echo "=== 镜像列表 (按大小) ==="
+docker images --format '{{.Size}}\\t{{.Repository}}:{{.Tag}}' | sort -hr | head -n 15
+echo
+docker system df
+""",
+    ),
+    MarketplaceTemplate(
+        key="docker-logs-recent-errors",
+        name="容器最近错误日志",
+        category="docker",
+        category_label="Docker",
+        description="从运行中容器 tail 日志并 grep error/exception",
+        timeout_seconds=180,
+        tags=("docker", "日志"),
+        script="""#!/bin/bash
+set -e
+names=$(docker ps --format '{{.Names}}')
+if [ -z "$names" ]; then
+  echo "无运行中容器"
+  exit 0
+fi
+for name in $names; do
+  echo "=== $name (最近 200 行中的 error) ==="
+  docker logs --tail 200 "$name" 2>&1 | grep -iE 'error|exception|fatal|panic' | tail -n 10 || echo "(无匹配)"
+  echo
+done
+""",
+    ),
+    MarketplaceTemplate(
+        key="service-redis-info",
+        name="Redis 状态",
+        category="service",
+        category_label="服务",
+        description="redis-cli ping 与 INFO memory 摘要",
+        timeout_seconds=60,
+        tags=("redis", "巡检"),
+        script="""#!/bin/bash
+if ! command -v redis-cli >/dev/null 2>&1; then
+  echo "未安装 redis-cli"
+  exit 1
+fi
+echo -n "PING: "
+redis-cli ping
+echo
+echo "=== INFO memory ==="
+redis-cli INFO memory 2>/dev/null | grep -E '^(used_memory_human|maxmemory_human|mem_fragmentation_ratio):' || true
+""",
+    ),
+    MarketplaceTemplate(
+        key="service-mysql-status",
+        name="MySQL 状态",
+        category="service",
+        category_label="服务",
+        description="mysqladmin ping 与简要 status（需本地客户端）",
+        timeout_seconds=60,
+        tags=("mysql", "巡检"),
+        script="""#!/bin/bash
+if ! command -v mysqladmin >/dev/null 2>&1; then
+  echo "未安装 mysqladmin"
+  exit 1
+fi
+echo "=== ping ==="
+mysqladmin ping 2>/dev/null || { echo "连接失败（需本机 socket 或配置 ~/.my.cnf）"; exit 1; }
+echo
+echo "=== status ==="
+mysqladmin status 2>/dev/null || true
+""",
+    ),
+    MarketplaceTemplate(
+        key="service-postgres-ready",
+        name="PostgreSQL 就绪检查",
+        category="service",
+        category_label="服务",
+        description="pg_isready 检查 PostgreSQL 是否接受连接",
+        timeout_seconds=60,
+        tags=("postgres", "巡检"),
+        script="""#!/bin/bash
+if ! command -v pg_isready >/dev/null 2>&1; then
+  echo "未安装 pg_isready"
+  exit 1
+fi
+pg_isready -a
+""",
+    ),
+    MarketplaceTemplate(
+        key="service-nginx-access-summary",
+        name="Nginx 访问日志摘要",
+        category="service",
+        category_label="服务",
+        description="统计 access.log 中 Top IP（需可读日志路径）",
+        timeout_seconds=120,
+        tags=("nginx", "日志"),
+        script="""#!/bin/bash
+log=""
+for p in /var/log/nginx/access.log /usr/local/nginx/logs/access.log; do
+  if [ -r "$p" ]; then log="$p"; break; fi
+done
+if [ -z "$log" ]; then
+  echo "未找到可读的 nginx access.log"
+  exit 1
+fi
+echo "=== 日志: $log ==="
+echo "=== Top 10 IP ==="
+awk '{print $1}' "$log" | sort | uniq -c | sort -rn | head -n 10
+""",
+    ),
+    MarketplaceTemplate(
+        key="network-dns-resolve",
+        name="DNS 解析检查",
+        category="network",
+        category_label="网络",
+        description="解析常用域名并显示使用的 DNS",
+        timeout_seconds=60,
+        tags=("网络", "dns"),
+        script="""#!/bin/bash
+echo "=== 本机 DNS ==="
+grep -E '^nameserver' /etc/resolv.conf 2>/dev/null || echo "无 resolv.conf"
+echo
+for host in www.baidu.com github.com; do
+  echo -n "resolve $host: "
+  if getent hosts "$host" >/dev/null 2>&1; then
+    getent hosts "$host" | awk '{print $1}'
+  else
+    nslookup "$host" 2>/dev/null | awk '/^Address: / {print $2; exit}' || echo FAIL
+  fi
+done
+""",
+    ),
+    MarketplaceTemplate(
+        key="network-route-table",
+        name="路由表",
+        category="network",
+        category_label="网络",
+        description="显示默认路由与主要路由表项",
+        timeout_seconds=60,
+        tags=("网络", "路由"),
+        script="""#!/bin/bash
+echo "=== ip route ==="
+ip route 2>/dev/null || route -n
+echo
+echo "=== 默认网关 ==="
+ip route | awk '/default/ {print}' || true
+""",
+    ),
+    MarketplaceTemplate(
+        key="network-conn-summary",
+        name="连接状态汇总",
+        category="network",
+        category_label="网络",
+        description="ss 汇总各状态 TCP 连接数量",
+        timeout_seconds=60,
+        tags=("网络", "连接"),
+        script="""#!/bin/bash
+echo "=== ss -s ==="
+ss -s 2>/dev/null || netstat -s | head -n 20
+echo
+echo "=== ESTAB 连接 Top 10 (远程) ==="
+ss -Htn state established 2>/dev/null | awk '{print $4}' | sed 's/.*://' | sort | uniq -c | sort -rn | head -n 10 || echo "ss 不可用"
+""",
+    ),
+    MarketplaceTemplate(
+        key="network-firewall-status",
+        name="防火墙状态",
+        category="network",
+        category_label="网络",
+        description="firewalld / ufw / iptables 状态概览",
+        timeout_seconds=60,
+        tags=("网络", "安全"),
+        script="""#!/bin/bash
+if command -v firewall-cmd >/dev/null 2>&1; then
+  echo "=== firewalld ==="
+  firewall-cmd --state 2>/dev/null || true
+  firewall-cmd --get-active-zones 2>/dev/null || true
+elif command -v ufw >/dev/null 2>&1; then
+  echo "=== ufw ==="
+  ufw status verbose 2>/dev/null || ufw status
+elif command -v iptables >/dev/null 2>&1; then
+  echo "=== iptables filter (前 20 行) ==="
+  iptables -L -n --line-numbers 2>/dev/null | head -n 20
+else
+  echo "未检测到 firewalld/ufw/iptables"
+fi
+""",
+    ),
+    MarketplaceTemplate(
+        key="security-failed-login",
+        name="登录失败记录",
+        category="security",
+        category_label="安全",
+        description="lastb / faillog 最近失败登录",
+        timeout_seconds=60,
+        tags=("安全", "审计"),
+        script="""#!/bin/bash
+echo "=== lastb (最近 20) ==="
+lastb 2>/dev/null | head -n 20 || echo "无记录或无权限"
+echo
+echo "=== faillog ==="
+faillog -a 2>/dev/null | tail -n 15 || echo "faillog 不可用"
+""",
+    ),
+    MarketplaceTemplate(
+        key="security-suid-scan",
+        name="SUID 文件扫描",
+        category="security",
+        category_label="安全",
+        description="统计常见目录下 SUID/SGID 文件（不含 /proc）",
+        timeout_seconds=300,
+        tags=("安全", "合规"),
+        script="""#!/bin/bash
+echo "=== SUID 文件 (前 30) ==="
+find /usr /bin /sbin /opt -xdev \\( -perm -4000 -o -perm -2000 \\) -type f 2>/dev/null | head -n 30
+count=$(find /usr /bin /sbin /opt -xdev \\( -perm -4000 -o -perm -2000 \\) -type f 2>/dev/null | wc -l)
+echo
+echo "共 ${count} 个 SUID/SGID 文件（/usr /bin /sbin /opt）"
+""",
+    ),
+    MarketplaceTemplate(
+        key="security-world-writable",
+        name="全局可写目录",
+        category="security",
+        category_label="安全",
+        description="查找 others 可写的目录（不含 /tmp /dev /proc）",
+        timeout_seconds=300,
+        tags=("安全", "合规"),
+        script="""#!/bin/bash
+echo "=== others 可写目录 (前 20) ==="
+find / -xdev -type d -perm -0002 ! -path '/tmp/*' ! -path '/dev/*' ! -path '/proc/*' 2>/dev/null | head -n 20
+""",
+    ),
+    MarketplaceTemplate(
+        key="security-external-listeners",
+        name="对外监听端口",
+        category="security",
+        category_label="安全",
+        description="列出绑定 0.0.0.0 / [::] 的 TCP 监听端口",
+        timeout_seconds=60,
+        tags=("安全", "网络"),
+        script="""#!/bin/bash
+echo "=== 对外 TCP 监听 ==="
+ss -tlnp 2>/dev/null | grep -E '0\\.0\\.0\\.0:|\\[::\\]:|\\*:' || netstat -tlnp 2>/dev/null | grep '0.0.0.0'
+""",
+    ),
+    MarketplaceTemplate(
+        key="database-mysql-processlist",
+        name="MySQL 连接列表",
+        category="database",
+        category_label="数据库",
+        description="SHOW PROCESSLIST 摘要（需 mysql 客户端）",
+        timeout_seconds=60,
+        tags=("mysql", "数据库"),
+        script="""#!/bin/bash
+if ! command -v mysql >/dev/null 2>&1; then
+  echo "未安装 mysql 客户端"
+  exit 1
+fi
+mysql -e "SHOW PROCESSLIST\\G" 2>/dev/null | head -n 80 || {
+  echo "连接失败（需本机 socket 或 ~/.my.cnf）"
+  exit 1
+}
+""",
+    ),
+    MarketplaceTemplate(
+        key="database-redis-slowlog",
+        name="Redis 慢查询",
+        category="database",
+        category_label="数据库",
+        description="redis-cli SLOWLOG GET 最近 10 条",
+        timeout_seconds=60,
+        tags=("redis", "数据库"),
+        script="""#!/bin/bash
+if ! command -v redis-cli >/dev/null 2>&1; then
+  echo "未安装 redis-cli"
+  exit 1
+fi
+redis-cli SLOWLOG GET 10
+""",
+    ),
+    MarketplaceTemplate(
+        key="database-postgres-activity",
+        name="PostgreSQL 活动会话",
+        category="database",
+        category_label="数据库",
+        description="pg_stat_activity 活动连接（需 psql）",
+        timeout_seconds=60,
+        tags=("postgres", "数据库"),
+        script="""#!/bin/bash
+if ! command -v psql >/dev/null 2>&1; then
+  echo "未安装 psql"
+  exit 1
+fi
+psql -c "SELECT pid, usename, datname, state, wait_event_type, left(query, 80) AS query FROM pg_stat_activity WHERE pid <> pg_backend_pid() ORDER BY state, pid LIMIT 20;" 2>/dev/null || {
+  echo "连接失败（需本机 peer 认证或 PG* 环境变量）"
+  exit 1
+}
+""",
+    ),
 )
 
 _KEY_INDEX = {item.key: item for item in MARKETPLACE_TEMPLATES}
@@ -367,6 +902,59 @@ def seed_marketplace_defaults(db: Session) -> bool:
             )
         )
     return True
+
+
+def sync_marketplace_defaults(db: Session) -> bool:
+    """补全内置分类与模板（仅新增缺失 key，不覆盖已有记录）。"""
+    changed = False
+    cat_map: dict[str, JobMarketplaceCategory] = {}
+    order = 0
+    for key, label in CATEGORY_LABELS.items():
+        order += 10
+        row = get_category_by_key(db, key)
+        if row:
+            cat_map[key] = row
+            continue
+        row = JobMarketplaceCategory(key=key, label=label, sort_order=order, is_active=True)
+        db.add(row)
+        db.flush()
+        cat_map[key] = row
+        changed = True
+
+    existing_keys = {row[0] for row in db.query(JobMarketplaceTemplate.key).all()}
+    next_sort = (
+        db.query(JobMarketplaceTemplate.sort_order).order_by(JobMarketplaceTemplate.sort_order.desc()).limit(1).scalar()
+        or 0
+    )
+    for item in MARKETPLACE_TEMPLATES:
+        if item.key in existing_keys:
+            continue
+        category = cat_map.get(item.category)
+        if not category:
+            continue
+        next_sort += 10
+        db.add(
+            JobMarketplaceTemplate(
+                key=item.key,
+                name=item.name,
+                category_id=category.id,
+                description=item.description,
+                script=item.script,
+                timeout_seconds=item.timeout_seconds,
+                tags=list(item.tags),
+                sort_order=next_sort,
+                is_active=True,
+            )
+        )
+        changed = True
+    return changed
+
+
+def ensure_marketplace_defaults(db: Session) -> bool:
+    """初始化或增量同步内置脚本库。"""
+    if db.query(JobMarketplaceCategory).count() == 0:
+        return seed_marketplace_defaults(db)
+    return sync_marketplace_defaults(db)
 
 
 def list_categories(db: Session, *, active_only: bool = True) -> list[dict[str, str]]:

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { cmdbApi, type CloudSyncRule, type CloudSyncRulePayload } from '@/api'
+import { cmdbApi, type CloudSyncRule, type CloudSyncRulePayload, type CredentialSpec } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import { useProjectStore } from '@/stores/project'
 import { formatLocalDateTime } from '@/utils/datetime'
@@ -31,7 +31,11 @@ const ruleForm = ref<CloudSyncRulePayload>({
   node_id: 0,
   sync_mode: 'manual',
   is_enabled: true,
+  exclude_name_patterns: [],
+  exclude_ip_patterns: [],
 })
+const excludeNameText = ref('')
+const excludeIpText = ref('')
 
 const PROVIDER_LABELS: Record<string, string> = {
   aliyun: '阿里云',
@@ -59,14 +63,34 @@ const ruleRegionOptions = computed(() =>
   ruleForm.value.provider === 'aliyun' ? cloudRegions.value.aliyun : cloudRegions.value.tencent,
 )
 
+function patternsToText(patterns?: string[]) {
+  return (patterns || []).join('\n')
+}
+
+function patternsFromText(text: string) {
+  return text.split(/[\n,;]+/).map((item) => item.trim()).filter(Boolean)
+}
+
+function filterSummary(rule: CloudSyncRule) {
+  const names = rule.exclude_name_patterns?.length || 0
+  const ips = rule.exclude_ip_patterns?.length || 0
+  if (!names && !ips) return '-'
+  const parts: string[] = []
+  if (names) parts.push(`名称 ${names}`)
+  if (ips) parts.push(`IP ${ips}`)
+  return parts.join(' · ')
+}
+
 async function loadResources() {
   const [nodeRes, credRes, regionRes] = await Promise.all([
     cmdbApi.nodeOptions(),
-    projectStore.currentProjectId ? cmdbApi.credentials() : Promise.resolve({ data: [] as any[] }),
+    projectStore.currentProjectId
+      ? cmdbApi.credentialsAll({ cred_type: ['cloud_aksk'] })
+      : Promise.resolve({ data: { items: [] as CredentialSpec[], total: 0 } }),
     cmdbApi.cloudRegions(),
   ])
   treeNodes.value = (nodeRes.data || []).map((n) => ({ id: n.id, label: n.label }))
-  credentials.value = credRes.data || []
+  credentials.value = credRes.data.items || []
   cloudRegions.value = regionRes.data
 }
 
@@ -106,7 +130,11 @@ function openRuleDialog(rule?: CloudSyncRule) {
       node_id: rule.node_id,
       sync_mode: rule.sync_mode,
       is_enabled: rule.is_enabled,
+      exclude_name_patterns: rule.exclude_name_patterns || [],
+      exclude_ip_patterns: rule.exclude_ip_patterns || [],
     }
+    excludeNameText.value = patternsToText(rule.exclude_name_patterns)
+    excludeIpText.value = patternsToText(rule.exclude_ip_patterns)
   } else {
     editingRule.value = null
     ruleForm.value = {
@@ -117,7 +145,11 @@ function openRuleDialog(rule?: CloudSyncRule) {
       node_id: treeNodes.value[0]?.id ?? 0,
       sync_mode: 'manual',
       is_enabled: true,
+      exclude_name_patterns: [],
+      exclude_ip_patterns: [],
     }
+    excludeNameText.value = ''
+    excludeIpText.value = ''
   }
   ruleDialogVisible.value = true
 }
@@ -138,11 +170,16 @@ async function saveRule() {
   }
   ruleSaving.value = true
   try {
+    const payload: CloudSyncRulePayload = {
+      ...ruleForm.value,
+      exclude_name_patterns: patternsFromText(excludeNameText.value),
+      exclude_ip_patterns: patternsFromText(excludeIpText.value),
+    }
     if (editingRule.value) {
-      await cmdbApi.updateCloudSyncRule(editingRule.value.id, ruleForm.value)
+      await cmdbApi.updateCloudSyncRule(editingRule.value.id, payload)
       ElMessage.success('规则已更新')
     } else {
-      await cmdbApi.createCloudSyncRule(ruleForm.value)
+      await cmdbApi.createCloudSyncRule(payload)
       ElMessage.success('规则已创建')
     }
     ruleDialogVisible.value = false
@@ -173,8 +210,9 @@ async function runRule(rule: CloudSyncRule) {
   ruleRunningId.value = rule.id
   try {
     const { data } = await cmdbApi.runCloudSyncRule(rule.id)
+    const skipHint = data.skipped ? `，排除 ${data.skipped}` : ''
     const errHint = data.errors.length ? `，${data.errors.length} 条跳过/失败` : ''
-    ElMessage.success(`同步完成：新增 ${data.created}，更新 ${data.updated}，共拉取 ${data.total_fetched}${errHint}`)
+    ElMessage.success(`同步完成：新增 ${data.created}，更新 ${data.updated}，共拉取 ${data.total_fetched}${skipHint}${errHint}`)
     if (data.errors.length) {
       ElMessageBox.alert(data.errors.slice(0, 10).join('\n'), '同步详情', { type: 'warning' })
     }
@@ -234,6 +272,9 @@ onMounted(() => {
       </el-table-column>
       <el-table-column prop="region" label="区域" width="120" />
       <el-table-column prop="node_name" label="目标分组" min-width="120" />
+      <el-table-column label="排除规则" min-width="110">
+        <template #default="{ row }">{{ filterSummary(row) }}</template>
+      </el-table-column>
       <el-table-column label="启用" width="72">
         <template #default="{ row }">
           <el-tag v-if="row.sync_mode === 'auto'" :type="row.is_enabled ? 'success' : 'info'" size="small">
@@ -310,6 +351,22 @@ onMounted(() => {
           <el-select v-model="ruleForm.region" filterable allow-create placeholder="选择或输入区域" style="width: 100%">
             <el-option v-for="r in ruleRegionOptions" :key="r" :label="r" :value="r" />
           </el-select>
+        </el-form-item>
+        <el-form-item label="排除名称">
+          <el-input
+            v-model="excludeNameText"
+            type="textarea"
+            :rows="3"
+            placeholder="每行一条，支持 * 通配；匹配到的实例名称不会同步"
+          />
+        </el-form-item>
+        <el-form-item label="排除 IP">
+          <el-input
+            v-model="excludeIpText"
+            type="textarea"
+            :rows="3"
+            placeholder="每行一条，支持 * 通配；匹配内网 IP、公网 IP 或连接地址"
+          />
         </el-form-item>
       </el-form>
       <template #footer>

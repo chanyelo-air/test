@@ -44,6 +44,7 @@ class GrantTargetType(str, enum.Enum):
     HOST = "host"
     APP = "app"
     JOB = "job"
+    DATABASE = "database"
 
 
 class AccessRequestStatus(str, enum.Enum):
@@ -53,12 +54,32 @@ class AccessRequestStatus(str, enum.Enum):
     CANCELLED = "cancelled"
 
 
+class SqlChangeRequestStatus(str, enum.Enum):
+    PENDING = "pending"
+    SCHEDULED = "scheduled"
+    EXECUTED = "executed"
+    FAILED = "failed"
+    REJECTED = "rejected"
+    CANCELLED = "cancelled"
+
+
+class SqlChangeRiskLevel(str, enum.Enum):
+    DML = "dml"
+    DELETE = "delete"
+    BATCH = "batch"
+
+
 class CredentialType(str, enum.Enum):
     SSH_KEY = "ssh_key"
     SSH_PASSWORD = "ssh_password"
     CLOUD_AKSK = "cloud_aksk"
     GIT_HTTP = "git_http"
     KUBECONFIG = "kubeconfig"
+    DATABASE = "database"
+    MYSQL = "mysql"
+    POSTGRESQL = "postgresql"
+    REDIS = "redis"
+    MONGODB = "mongodb"
 
 
 class CloudSyncMode(str, enum.Enum):
@@ -222,6 +243,8 @@ class CloudSyncRule(Base):
     last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_sync_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
     last_sync_message: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    exclude_name_patterns: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    exclude_ip_patterns: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -274,6 +297,9 @@ class AssetGrant(Base):
     target_job_id: Mapped[int | None] = mapped_column(
         ForeignKey("job_templates.id", ondelete="CASCADE"), nullable=True
     )
+    target_database_id: Mapped[int | None] = mapped_column(
+        ForeignKey("database_instances.id", ondelete="CASCADE"), nullable=True
+    )
     allow_actions: Mapped[list] = mapped_column(JSON, default=list)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -291,7 +317,9 @@ class AccessRequest(Base):
     )
     target_host_ids: Mapped[list] = mapped_column(JSON, default=list)
     target_app_ids: Mapped[list] = mapped_column(JSON, default=list)
+    target_database_ids: Mapped[list] = mapped_column(JSON, default=list)
     allow_actions: Mapped[list] = mapped_column(JSON, default=list)
+    database_allow_actions: Mapped[list] = mapped_column(JSON, default=list)
     approver_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     approve_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     grant_duration: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -306,6 +334,44 @@ class AccessRequest(Base):
     applicant: Mapped["User"] = relationship(foreign_keys=[applicant_id])
     approver: Mapped["User | None"] = relationship(foreign_keys=[approver_id])
     project: Mapped["Project"] = relationship()
+
+
+class SqlChangeRequest(Base):
+    __tablename__ = "sql_change_requests"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    applicant_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    instance_id: Mapped[int] = mapped_column(ForeignKey("database_instances.id", ondelete="CASCADE"), index=True)
+    batch_instance_ids: Mapped[list] = mapped_column(JSON, default=list)
+    db_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    sql_text: Mapped[str] = mapped_column(Text)
+    rollback_sql: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reason: Mapped[str] = mapped_column(Text)
+    risk_level: Mapped[SqlChangeRiskLevel] = mapped_column(
+        Enum(SqlChangeRiskLevel), default=SqlChangeRiskLevel.DML, index=True
+    )
+    status: Mapped[SqlChangeRequestStatus] = mapped_column(
+        Enum(SqlChangeRequestStatus), default=SqlChangeRequestStatus.PENDING, index=True
+    )
+    source: Mapped[str] = mapped_column(String(32), default="ticket_page")
+    preview_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    execution_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    execute_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    approver_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    approve_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    delete_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    applicant: Mapped["User"] = relationship(foreign_keys=[applicant_id])
+    approver: Mapped["User | None"] = relationship(foreign_keys=[approver_id])
+    project: Mapped["Project"] = relationship()
+    instance: Mapped["DatabaseInstance"] = relationship()
 
 
 class Project(Base):
@@ -399,6 +465,9 @@ class AppEnv(Base):
     deploy_online_hosts_only: Mapped[bool] = mapped_column(Boolean, default=False)
     binary_artifact_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     deploy_script: Mapped[str | None] = mapped_column(Text, nullable=True)
+    git_webhook_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    git_webhook_token: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True, index=True)
+    git_webhook_secret: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
     # k8s deployment fields
     kubeconfig_id: Mapped[int | None] = mapped_column(
@@ -475,6 +544,7 @@ class PipelineRun(Base):
     publish_target: Mapped[str | None] = mapped_column(String(16), nullable=True)
     artifact_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
     git_commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    trigger_source: Mapped[str] = mapped_column(String(16), default="manual")
     resolved_image_ref: Mapped[str | None] = mapped_column(String(512), nullable=True)
     artifact_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     rollback_source_run_id: Mapped[int | None] = mapped_column(
@@ -677,6 +747,10 @@ class NotificationType(str, enum.Enum):
     TICKET_APPROVED = "ticket_approved"
     TICKET_REJECTED = "ticket_rejected"
     TICKET_PENDING_APPROVAL = "ticket_pending_approval"
+    SQL_TICKET_PENDING = "sql_ticket_pending"
+    SQL_TICKET_EXECUTED = "sql_ticket_executed"
+    SQL_TICKET_FAILED = "sql_ticket_failed"
+    SQL_TICKET_REJECTED = "sql_ticket_rejected"
 
 
 class Notification(Base):
@@ -708,6 +782,44 @@ class SystemSetting(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class DatabaseGroup(Base):
+    __tablename__ = "database_groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    project_id: Mapped[int] = mapped_column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    parent_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("database_groups.id", ondelete="CASCADE"), nullable=True)
+    name: Mapped[str] = mapped_column(String(128))
+    path: Mapped[str] = mapped_column(String(1024), index=True)
+    description: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    parent: Mapped["DatabaseGroup | None"] = relationship(remote_side=[id], back_populates="children")
+    children: Mapped[list["DatabaseGroup"]] = relationship(back_populates="parent")
+    instances: Mapped[list["DatabaseInstance"]] = relationship(back_populates="group")
+
+
+class DatabaseInstance(Base):
+    __tablename__ = "database_instances"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    db_type: Mapped[str] = mapped_column(String(32))
+    host: Mapped[str] = mapped_column(String(255))
+    port: Mapped[int] = mapped_column(Integer)
+    db_name: Mapped[str] = mapped_column(String(128), default="")
+    credential_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("credentials.id", ondelete="SET NULL"), nullable=True)
+    group_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("database_groups.id", ondelete="SET NULL"), nullable=True, index=True)
+    extra_params: Mapped[dict] = mapped_column(JSON, default=dict)
+    project_id: Mapped[int] = mapped_column(Integer, ForeignKey("projects.id", ondelete="CASCADE"))
+    is_alive: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_probed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    group: Mapped["DatabaseGroup | None"] = relationship(back_populates="instances")
 
 
 class DeploymentRecord(Base):

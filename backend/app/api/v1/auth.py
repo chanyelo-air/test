@@ -10,7 +10,9 @@ from app.core.csrf import set_csrf_cookie, clear_csrf_cookie
 from app.schemas import (
     ChangePasswordRequest,
     CsrfTokenOut,
+    LoginCaptchaOut,
     LoginRequest,
+    LoginStatusOut,
     MenuItem,
     MessageOut,
     PermissionOut,
@@ -19,9 +21,19 @@ from app.schemas import (
     Token,
     UserOut,
 )
+from app.services.login_captcha_service import create_login_captcha, verify_login_captcha
 from app.services.audit_service import client_ip, record_audit
 from app.services.auth_service import authenticate_ldap, authenticate_local, get_user_permissions
-from app.services.login_rate_limit import clear_login_failures, is_login_allowed, record_login_failure
+from app.services.login_rate_limit import (
+    CaptchaIssueRateLimitError,
+    check_captcha_issue_allowed,
+    clear_login_failures,
+    get_failure_count,
+    is_captcha_required,
+    is_login_allowed,
+    record_captcha_issue,
+    record_login_failure,
+)
 from app.services.system_settings_service import ldap_enabled as ldap_is_enabled
 from app.services.token_version_service import token_extra_for_user, user_token_version
 from app.core.password_policy import validate_password_strength
@@ -29,6 +41,33 @@ from app.core.password_policy import validate_password_strength
 router = APIRouter(prefix="/auth", tags=["认证"])
 
 _LOGIN_FAIL_MESSAGE = "用户名或密码错误，或登录方式不正确"
+
+
+def _record_failed_login_audit(
+    db: Session,
+    *,
+    client_ip: str,
+    username: str,
+    auth_type: str,
+    reason: str,
+) -> None:
+    user = db.query(User).filter(User.username == username).first()
+    record_audit(
+        db,
+        user_id=user.id if user else None,
+        action="auth:login_failed",
+        resource_type="user",
+        resource_id=str(user.id) if user else username,
+        detail={
+            "username": username,
+            "auth_type": auth_type,
+            "reason": reason,
+            "failure_count": get_failure_count(client_ip, username),
+            "captcha_required": is_captcha_required(client_ip, username),
+        },
+        ip_address=client_ip,
+        actor_username=username,
+    )
 
 
 MENU_DEFINITION: list[MenuItem] = [
@@ -40,6 +79,15 @@ MENU_DEFINITION: list[MenuItem] = [
         permission="cmdb:view",
         children=[
             MenuItem(path="/cmdb/tree", title="资产目录", permission="cmdb:view"),
+        ],
+    ),
+    MenuItem(
+        path="/database",
+        title="数据库管理",
+        icon="Coin",
+        permission="database:view",
+        children=[
+            MenuItem(path="/database/instances", title="数据库实例", permission="database:view"),
         ],
     ),
     MenuItem(
@@ -81,6 +129,7 @@ MENU_DEFINITION: list[MenuItem] = [
         children=[
             MenuItem(path="/security/sessions", title="会话审计录像", permission="security:view"),
             MenuItem(path="/security/dangerous-rules", title="危险命令规则", permission="security:view"),
+            MenuItem(path="/security/sql-audit", title="SQL 审计", permission="audit:view"),
         ],
     ),
     MenuItem(
@@ -90,6 +139,7 @@ MENU_DEFINITION: list[MenuItem] = [
         permission=None,
         children=[
             MenuItem(path="/tickets/access-requests", title="权限工单", permission="ticket:view"),
+            MenuItem(path="/tickets/sql-requests", title="SQL 工单", permission="sql_ticket:view"),
         ],
     ),
     MenuItem(
@@ -197,24 +247,75 @@ def issue_csrf_token(request: Request, response: Response):
     return CsrfTokenOut(csrf_token=csrf_token)
 
 
+@router.get("/login/captcha", response_model=LoginCaptchaOut)
+def issue_login_captcha(request: Request):
+    """签发登录图形验证码。"""
+    client_ip = request.client.host if request.client else "unknown"
+    try:
+        check_captcha_issue_allowed(client_ip)
+    except CaptchaIssueRateLimitError as exc:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)) from exc
+    try:
+        captcha_id, image = create_login_captcha()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    record_captcha_issue(client_ip)
+    return LoginCaptchaOut(captcha_id=captcha_id, image=image)
+
+
+@router.get("/login/status", response_model=LoginStatusOut)
+def login_status(username: str, request: Request):
+    """查询当前 IP + 用户名是否需图形验证码（不返回具体失败次数）。"""
+    client_ip = request.client.host if request.client else "unknown"
+    return LoginStatusOut(captcha_required=is_captcha_required(client_ip, username.strip()))
+
+
 @router.post("/login", response_model=Token)
 def login(body: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
     client_ip = request.client.host if request.client else "unknown"
-    if not is_login_allowed(client_ip, body.username):
+    username = body.username.strip()
+    if not is_login_allowed(client_ip, username):
+        _record_failed_login_audit(
+            db,
+            client_ip=client_ip,
+            username=username,
+            auth_type=body.auth_type,
+            reason="rate_limited",
+        )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="登录尝试过多，请稍后再试",
         )
+    if is_captcha_required(client_ip, username):
+        if not verify_login_captcha(body.captcha_id, body.captcha_code):
+            _record_failed_login_audit(
+                db,
+                client_ip=client_ip,
+                username=username,
+                auth_type=body.auth_type,
+                reason="captcha_invalid",
+            )
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="验证码错误或已过期",
+            )
     user: User | None = None
     if body.auth_type == "ldap":
         if ldap_is_enabled(db):
-            user = authenticate_ldap(db, body.username, body.password)
+            user = authenticate_ldap(db, username, body.password)
     else:
-        user = authenticate_local(db, body.username, body.password)
+        user = authenticate_local(db, username, body.password)
     if not user:
-        record_login_failure(client_ip, body.username)
+        record_login_failure(client_ip, username)
+        _record_failed_login_audit(
+            db,
+            client_ip=client_ip,
+            username=username,
+            auth_type=body.auth_type,
+            reason="invalid_credentials",
+        )
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=_LOGIN_FAIL_MESSAGE)
-    clear_login_failures(client_ip, body.username)
+    clear_login_failures(client_ip, username)
     csrf_token = set_csrf_cookie(response)
     token = create_access_token(user.id, extra=token_extra_for_user(user, csrf=csrf_token))
     set_access_token_cookie(response, token)

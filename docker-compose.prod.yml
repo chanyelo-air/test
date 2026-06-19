@@ -1,5 +1,5 @@
 # 生产环境：Redis 密码、内部网络、不暴露 DB/Redis 端口
-# 容器安全基线（no-new-privileges / cap_drop / read_only）见 docs/部署文档.md §7.5
+# 默认 SQLite 平台库（backend_data 卷）；PostgreSQL 可选：docker compose --profile with-postgres up -d
 # 注意：env_file 指向【项目根目录】.env，不是 backend/.env
 #   docker compose -f docker-compose.prod.yml up -d
 
@@ -7,11 +7,12 @@ name: opsplatform-prod
 
 services:
   postgres:
+    profiles: ["with-postgres"]
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-opsplatform}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required when using with-postgres profile}
       POSTGRES_DB: ${POSTGRES_DB:-opsplatform}
     volumes:
       - postgres_data:/var/lib/postgresql/data
@@ -62,12 +63,11 @@ services:
       - ${ENV_FILE:-.env}
     environment:
       APP_ENV: production
-      # SQLite 生产：在根目录 .env 设置 DATABASE_URL=sqlite:////app/data/opsplatform.db 且 UVICORN_WORKERS=1
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg2://${POSTGRES_USER:-opsplatform}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-opsplatform}}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/opsplatform.db}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@redis:6379/2
-      UVICORN_WORKERS: ${UVICORN_WORKERS:-2}
+      UVICORN_WORKERS: ${UVICORN_WORKERS:-1}
       # HTTP 部署（无 TLS）必须 false，否则登录 Cookie 无法写入
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
       DOCKER_GID: ${DOCKER_GID:-999}
@@ -79,6 +79,7 @@ services:
       CELERY_DEPLOY_ENV_FILE: ${CELERY_DEPLOY_ENV_FILE:-/app/deploy/.env}
     volumes:
       - backend_data:/app/data
+      # SECURITY: Docker socket grants host-level control if backend is compromised — restrict network access and use least privilege
       - ${DOCKER_SOCKET_HOST_PATH:-/var/run/docker.sock}:/var/run/docker.sock
       # 整目录挂载：容器内路径须与 CELERY_DEPLOY_PROJECT_DIR 一致（默认 /app/deploy）
       - ${CELERY_DEPLOY_HOST_DIR:-.}:${CELERY_DEPLOY_PROJECT_DIR:-/app/deploy}:ro
@@ -106,13 +107,14 @@ services:
       - ${ENV_FILE:-.env}
     environment:
       APP_ENV: production
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg2://${POSTGRES_USER:-opsplatform}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-opsplatform}}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:////app/data/opsplatform.db}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
       CELERY_BROKER_URL: redis://:${REDIS_PASSWORD}@redis:6379/1
       CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD}@redis:6379/2
       DOCKER_GID: ${DOCKER_GID:-999}
     volumes:
       - backend_data:/app/data
+      # SECURITY: Docker socket grants host-level control if backend is compromised — restrict network access and use least privilege
       - ${DOCKER_SOCKET_HOST_PATH:-/var/run/docker.sock}:/var/run/docker.sock
     group_add:
       - ${DOCKER_GID:-999}

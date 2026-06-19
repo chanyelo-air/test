@@ -1,11 +1,17 @@
-/* Inter latin subset — bundled to /assets by Vite (no external CDN) */
+/* Plus Jakarta Sans — 高端企业 UI 主字体（本地自托管） */
+@import '@fontsource/plus-jakarta-sans/latin-400.css';
+@import '@fontsource/plus-jakarta-sans/latin-500.css';
+@import '@fontsource/plus-jakarta-sans/latin-600.css';
+@import '@fontsource/plus-jakarta-sans/latin-700.css';
+@import '@fontsource/plus-jakarta-sans/latin-800.css';
+
+/* Inter — 拉丁文回退 */
 @import '@fontsource/inter/latin-400.css';
 @import '@fontsource/inter/latin-500.css';
 @import '@fontsource/inter/latin-600.css';
 @import '@fontsource/inter/latin-700.css';
-@import '@fontsource/inter/latin-800.css';
 
-/* Roboto — asciinema-player 控制栏使用，本地自托管（避免外部 CDN） */
+/* Roboto — asciinema-player 控制栏 */
 @import '@fontsource/roboto/latin-400.css';
 @import '@fontsource/roboto/latin-500.css';
 @import '@fontsource/roboto/latin-700.css';

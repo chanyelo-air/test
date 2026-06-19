@@ -136,6 +136,7 @@ def build_rollback_run(
         build_id=str(next_build_number) if deploy_type == "git" else None,
         publish_target=getattr(target, "publish_target", None) if deploy_type == "git" else None,
         status="pending",
+        trigger_source="rollback",
         triggered_by=user_id,
         rollback_source_run_id=target.id,
         logs=(
